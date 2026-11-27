@@ -225,10 +225,10 @@ const run = {
     if (isStill(st)) return { summary: ['A still picture: no light.'], skipped: true, facts: { used: false } }
     if (st.options.light === 'off') return { summary: ['Light off, as asked (--light off).'], skipped: true, facts: { used: false } }
     if (st.options['motion-v1'] === 'on') return { summary: ['The light term needs motion v2 (--motion-v1 off).'], skipped: true, facts: { used: false } }
-    if (st.stages.layers?.facts?.used) return { summary: ['Layers are on: the light term works with one motion field only, so it is left out (--layers off to have it instead).'], skipped: true, facts: { used: false } }
     tools()
     const { P } = st.stages.loop.facts
-    const text = await nodeScript(log, 'light.mjs', [W(st, 'pack.json'), W(st, 'loop.gray'), String(MW), String(MH), out, '400', R(st, 'light.png')], { stage: 'light' })
+    const base = st.stages.layers?.facts?.used ? W(st, 'pack.layers.json') : W(st, 'pack.json') // the light goes over the motion that plays
+    const text = await nodeScript(log, 'light.mjs', [base,W(st, 'loop.gray'), String(MW), String(MH), out, '400', R(st, 'light.png')], { stage: 'light' })
     const used = / kept$/m.test(text), line = (text.match(/^light: .*$/m) ?? ['light fitted'])[0]
     return {
       summary: [line[0].toUpperCase() + line.slice(1) + '.', 'light.png: the middle of the loop, real | motion only | motion and light. The light is a brightness change on a coarse grid (sweeping light, glare, shadows), for what a warp of the keyframe cannot draw.'],

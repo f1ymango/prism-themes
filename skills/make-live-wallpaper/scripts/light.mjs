@@ -1,10 +1,10 @@
 // light.mjs: the light term of motion v2. What the played warp leaves is often a change of brightness (light sweeping,
 // glare, shadows), which no warp of the keyframe can draw: warping only bends things trying. This fits it as an
 // additive grey offset on a 24 x 14 grid of its own, in MV2's form (K shared curves, a mask, per-node weights), and
-// keeps it only when it pays for its words. (The shader keeps those nodes in a corner of its motion buffer that layered
-// 48 x 28 motion fills, so that one layout has no light.)
+// keeps it only when it pays for its words. It works over one motion field or layered motion (layers.mjs): the warp it
+// fits against is the one the shader plays, either way.
 //   node light.mjs <pack.json> <loop.gray> <w> <h> <out pack.json> [budget words=400] [report.png]
-// Reads <pack>.play.json beside the pack (the warp as the shader plays it). Writes <out> = the pack plus `light`
+// Reads <pack>.play.json beside the pack (the warp as the shader plays it; layered: { bg, fg } and the pack's outline). Writes <out> = the pack plus `light`
 // ({ K, T, WB, CB, words }) when kept, else the pack unchanged, and <out>.light-play.json (the light as played: tracks
 // [node][frame] in grey levels, for the simulator check); prints the moving error with and without it.
 // Model: a pixel shows warp(p) + L(p, t) / 255 in every channel; L bilinear between the nodes (clamped, as the motion);
@@ -14,6 +14,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { fit, stdMap } from './mv2.mjs'
+import { gridD, layerD, rasterise, OW } from './layers.mjs'
 
 /** bilinear weights of pixel (x, y) of a W x H frame on a GX x GY node grid, clamped to the outer nodes */
 export function tent(GX, GY, W, H, x, y) {
@@ -22,13 +23,24 @@ export function tent(GX, GY, W, H, x, y) {
   return [[j0 * GX + i0, (1 - fu) * (1 - fv)], [j0 * GX + i0 + 1, fu * (1 - fv)], [(j0 + 1) * GX + i0, (1 - fu) * fv], [(j0 + 1) * GX + i0 + 1, fu * fv]]
 }
 
-/** every frame of the loop as the played model draws it (grey, motion frame size) */
-export function playWarp(gray, W, H, play) {
-  const S = W * H, F = play.N, base = gray.subarray(0, S), out = new Float32Array(F * S)
+/** every frame of the loop as the played model draws it (grey, motion frame size); layered play ({ bg, fg }) needs the
+ * pack, for its outline */
+export function playWarp(gray, W, H, play, pack) {
+  const F = play.N ?? play.bg.N, S = W * H, base = gray.subarray(0, S), out = new Float32Array(F * S)
   const samp = (x, y) => {
     x = Math.max(0, Math.min(W - 1.001, x)); y = Math.max(0, Math.min(H - 1.001, y))
     const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0, i = y0 * W + x0
     return (base[i] * (1 - fx) + base[i + 1] * fx) * (1 - fy) + (base[i + W] * (1 - fx) + base[i + W + 1] * fx) * fy
+  }
+  if (play.bg) { // the layered rule (layers.mjs layerD, the shader's LD), in picture pixels
+    const { first, count } = pack.layers, st = rasterise(pack.words.slice(first, first + count)), k = OW / W
+    for (let f = 0; f < F; f++) for (let i = 0; i < S; i++) {
+      const x = i % W, y = Math.floor(i / W)
+      const b = gridD(play.bg, f, x, y, W, H).map(v => v * k), g = gridD(play.fg, f, x, y, W, H).map(v => v * k)
+      const [dx, dy] = layerD(st, (x + 0.5) * k, (y + 0.5) * k, g, b)
+      out[f * S + i] = samp(x - dx / k, y - dy / k)
+    }
+    return out
   }
   const T = []; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) T.push(tent(play.GX, play.GY, W, H, x, y))
   for (let f = 0; f < F; f++) for (let i = 0; i < S; i++) {
@@ -71,7 +83,7 @@ export const LGX = 24, LGY = 14
 /** fit the light (24 x 14); returns { light, e0, e, words, lit, tried, played } (light null when
  * it does not pay: 1000 words must buy a tenth of the warp's error) */
 export function fitLight(gray, W, H, pack, play, budget = 400, thr = 3) {
-  const F = play.N, std = stdMap(gray, W, H), warp = playWarp(gray, W, H, play)
+  const F = play.N ?? play.bg.N, std = stdMap(gray, W, H), warp = playWarp(gray, W, H, play, pack)
   const GX = LGX, GY = LGY, G = GX * GY
   const { l, T } = lightTracks(gray, warp, W, H, F, GX, GY)
   const e0 = lightError(gray, warp, W, H, F, std, T, null), lambda = e0 / 10000
@@ -98,16 +110,15 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const W = +ws, H = +hs, gray = readFileSync(grayP)
   const pack = JSON.parse(readFileSync(packP, 'utf8')), play = JSON.parse(readFileSync(packP.replace(/\.json$/, '.play.json'), 'utf8'))
   if (pack.v !== 2) throw new Error('the light term needs motion v2')
-  if (pack.layers && pack.GX > 24) { console.log('light: layered 48 x 28 motion leaves no room for it: left out'); writeFileSync(outP, JSON.stringify(pack)); process.exit(0) }
   const r = fitLight(gray, W, H, pack, play, +budgetArg)
   for (const t of r.tried) console.log(`  K${t.K} WB${t.WB}: ${t.words} words, moving error ${t.e.toFixed(2)}`)
   console.log(`light: ${r.lit} of ${r.G} nodes change by more than 3 grey levels; moving error ${r.e0.toFixed(2)} without light, ` +
     (r.light ? `${r.e.toFixed(2)} with it (${r.light.K} curves, ${r.light.WB}-bit weights, ${r.words} words): kept` : 'not worth its words: left out'))
   writeFileSync(outP, JSON.stringify(r.light ? { ...pack, light: r.light } : pack))
-  if (r.light) writeFileSync(outP.replace(/.json$/, '.light-play.json'), JSON.stringify({ GX: LGX, GY: LGY, N: play.N, tracks: r.played }))
+  if (r.light) writeFileSync(outP.replace(/.json$/, '.light-play.json'), JSON.stringify({ GX: LGX, GY: LGY, N: play.N ?? play.bg.N, tracks: r.played }))
   if (pngP) { // middle frame: real | warp | warp + light, grey, 2x
     const { writePNG } = await import('./png.mjs')
-    const S = W * H, f = Math.floor(play.N / 2), OW = W * 3 * 2, out = Buffer.alloc(OW * H * 2)
+    const S = W * H, f = Math.floor((play.N ?? play.bg.N) / 2), OW = W * 3 * 2, out = Buffer.alloc(OW * H * 2)
     for (let i = 0; i < S; i++) {
       let L = 0; if (r.played) for (const [k, w] of r.T[i]) L += w * r.played[k][f]
       const v = [gray[f * S + i], r.warp[f * S + i], r.warp[f * S + i] + L], x = i % W, y = Math.floor(i / W)

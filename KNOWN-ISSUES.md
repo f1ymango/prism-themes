@@ -50,8 +50,6 @@ curtain sliding over a window or hair uncovering a wall shows things the keyfram
 stretches what is there instead. Layers (`--layers`) keep a moving figure from dragging its background along; the
 light term (`--light`) covers brightness changes. Neither can draw what the keyframe never showed.
 
-**The light term works with one motion field only.** A theme with layers on leaves it out.
-
 **Old video-file themes draw nothing on the official route.** Convert the video with the `make-live-wallpaper`
 skill.
 
