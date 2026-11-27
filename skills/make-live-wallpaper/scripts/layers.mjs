@@ -4,7 +4,7 @@
 //   node layers.mjs <work dir> <out pack.json> [--budget 1008] [--mask <png>] [--video <file> --ffmpeg <exe>]
 //
 // Reads work/loop.gray (the motion frames, 320 x 190 grey), work/mot.48.json (the one-field grid warp at 48 x 28; made
-// here if missing), work/ref.rgb (the 1920 x 1140 keyframe), work/pack.json (the one-field motion, for comparison).
+// here if missing), work/ref.rgb (the 1920 x 1140 keyframe), work/pack.play.json (the one-field motion, for compare.png), work/mot.json (for the guard below).
 // Writes work/layers/: coarse.png (the parts' outline from motion alone), mask.png (1280 x 760, black = background, a
 // flat colour a part: the file a person paints over to correct it, then reruns with --mask), overlay.png, fg.json and
 // bg.json (the two fields, per frame), report.txt; and the pack (motion v2, layered) unless no part is found, in which
@@ -15,11 +15,14 @@
 // whose median loop error is lower (median: a pixel a part covers for under half the loop keeps its own behaviour);
 // largest piece, holes filled; refit; 3 rounds. A blob its own warp explains under 35% of is light, not motion, and is
 // dropped. The outline is then snapped to the keyframe's edges (geodesic, after Bai & Sapiro) and traced to polygons.
+// Guard: after the layered fit, one field is fitted with the same words (mv2.mjs on work/mot.json, written to
+// work/layers/one-field.json); unless the mask is the person's, the layers are dropped when, inside the parts, they do
+// not beat it (a part moving with what is around it passes the segmentation test, then loses to the split budget).
 // Playback rule: hooks/live-key.ts, LD (the comment there), mirrored by layerD below.
 // Stream: both fields as one motion v2 block over two 48 x 28 grids (background's nodes, then the parts'), sharing the
 // curves; the outline's vertices after it (pack.words), pack.layers = { first, count, word2 } for ka2-enc.mjs.
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { readPNG, writePNG } from './png.mjs'
@@ -440,6 +443,19 @@ function nodesNear(m, W, H, GX, GY) {
   return keep
 }
 /** grey moving-pixel error of the layered rule played from two played grids (the shader's way, at the motion frame) */
+/** the loop error inside the parts (pixels where the outline's partDist > 0) as the shader plays a warp D(f, x, y) ->
+ * displacement in motion pixels; moving pixels, every second one, as layeredError */
+function partError(frame, N, W, H, std, st, D) {
+  const base = frame(0), k = OW / W
+  let e = 0, n = 0
+  for (let f = 1; f < N; f++) { const cur = frame(f)
+    for (let y = 0; y < H; y += 2) for (let x = 0; x < W; x += 2) {
+      const i = y * W + x; if (std[i] <= 4 || partDist(st, (x + 0.5) * k, (y + 0.5) * k) <= 0) continue
+      const [dx, dy] = D(f, x, y)
+      e += Math.abs(samp(base, W, H, x - dx, y - dy) - cur[i]); n++
+    } }
+  return n ? e / n : 0
+}
 function layeredError(frame, N, W, H, std, st, bgP, fgP) {
   const base = frame(0), k = OW / W
   let e = 0, n = 0
@@ -524,6 +540,19 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     break
   }
   if (!best) { say(`the two fields do not fit in ${budget} words: no layers (the one-field motion stays). Give motion more room with --motion-words.`); writeFileSync(join(dir, 'report.txt'), lines.join('\n') + '\n'); process.exit(0) }
+  // the guard: layers must beat one field given the same words inside the parts, where they are meant to help (a part
+  // that moves with what is around it passes the segmentation test, then loses everywhere to the split budget)
+  const motP = join(work, 'mot.json'), oneP = join(dir, 'one-field.json')
+  if (existsSync(motP)) {
+    const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'mv2.mjs'), motP, join(work, 'loop.gray'), String(W), String(H), String(loopMs), oneP, String(budget)], { encoding: 'utf8', maxBuffer: 1 << 26 })
+    if (r.status) throw new Error(`the one-field fit for the comparison failed: ${r.stderr}`)
+    const one = JSON.parse(readFileSync(oneP.replace(/\.json$/, '.play.json'), 'utf8')), k = OW / W
+    const eL = partError(frame, N, W, H, std, st, (f, x, y) => layerD(st, (x + 0.5) * k, (y + 0.5) * k, gridD(best.fgP, f, x, y, W, H).map(v => v * k), gridD(best.bgP, f, x, y, W, H).map(v => v * k)).map(v => v / k))
+    const eO = partError(frame, N, W, H, std, st, (f, x, y) => gridD(one, f, x, y, W, H))
+    say(`inside the parts: loop error ${eL.toFixed(2)} layered, ${eO.toFixed(2)} with one field given the same ${budget} words`)
+    if (eL >= eO && !maskIn) { say('dropped the layers: one field draws the parts as well or better, so they move with what is around them (the one-field motion stays). To keep them anyway, paint the mask and run with --layers mask.'); writeFileSync(join(dir, 'report.txt'), lines.join('\n') + '\n'); process.exit(0) }
+    if (eL >= eO) say('kept: the mask is yours, though one field does as well inside the parts.')
+  } else say('no one-field motion to compare with (work/mot.json is missing): the layers are kept untested.')
   const pack = { ...best.pack, GY: 56, words: [...best.pack.words, ...ol.words], layers: { first: best.pack.words.length, count: ol.words.length, word2: (RIM * 8) << 16 | (BAND * 8) << 8 | LEAD * 8 } }
   if (pack.layers.first > 4095) throw new Error(`the motion block is ${pack.layers.first} words; the outline must start before word 4096`)
   writeFileSync(outP, JSON.stringify(pack))

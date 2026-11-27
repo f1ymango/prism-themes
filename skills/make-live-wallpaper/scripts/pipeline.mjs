@@ -210,7 +210,7 @@ const run = {
     }
     console.log(`  finding the parts that move on their own${mode === 'mask' ? ' (your mask)' : ': a few minutes'}...`)
     const text = await nodeScript(log, 'layers.mjs', args, { stage: 'layers' })
-    const used = existsSync(out), say = text.split(/\r?\n/).filter(l => /^(part \d|dropped|no part|outline:|layered motion:|the two fields|.* has no parts)/.test(l))
+    const used = existsSync(out), say = text.split(/\r?\n/).filter(l => /^(part \d|dropped|no part|outline:|inside the parts|kept: the mask|no one-field|layered motion:|the two fields|.* has no parts)/.test(l))
     const images = []
     for (const [from, to] of [['overlay.png', 'layers.png'], ['compare.png', 'layers-compare.png']]) if (used && existsSync(W(st, 'layers/' + from))) { copyFileSync(W(st, 'layers/' + from), R(st, to)); images.push(to) }
     const summary = used
