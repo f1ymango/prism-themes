@@ -105,6 +105,9 @@ function fdct(b, out) {
 function idctAt(dq, x, y) { let a = 0; for (let v = 0; v < 8; v++) for (let u = 0; u < 8; u++) if (dq[v * 8 + u]) a += dq[v * 8 + u] * C[x * 8 + u] * C[y * 8 + v]; return a }
 // --- the integer inverse DCT (the shader's; see the header) ----------------------------------------------------------
 let S4096 = 0
+// per-slice RD factor (encoder-only): a slice whose items overflow the decoder's 2048-wide buffer trades rate harder,
+// so only that slice loses detail; slices 0-47 luma, 48-71 Co, 72-95 Cg (the decoder's order)
+const LSL = new Float64Array(96).fill(1), ITEM_LIMIT = 2048
 const CT8 = Array.from({ length: 9 }, (_, m) => Math.round(2048 * Math.cos((m * Math.PI) / 16)))
 const CT16 = Array.from({ length: 17 }, (_, m) => Math.round(((4096 * Math.SQRT1_2) / 2) * Math.cos((m * Math.PI) / 32)))
 function basis(N, x, u) {
@@ -390,6 +393,35 @@ function eachSymbol(enc, letter, raw, slice = () => {}) {
     }
   }
 }
+/** items (a header per block + its entries) per slice, as the decoder counts them into its 2048-wide buffer */
+function itemsOf(enc) {
+  const it = new Int32Array(96), no = () => {}, ysb = enc.y.sbs, csb = enc.c.sbs
+  for (let sy = 0; sy < 48; sy++) {
+    let pn = 0
+    for (let sx = 0; sx < 80; sx++) {
+      const sb = ysb[sy * 80 + sx]
+      if (sb.part === 0) { pn = blockSymbols16(sb.b, pn, no, no); it[sy] += 1 + pn }
+      else for (const b of sb.subs) { pn = blockSymbols(b, 0, pn, true, no, no); it[sy] += 1 + pn }
+    }
+  }
+  for (const p of [1, 2]) for (let sy = 0; sy < 24; sy++) {
+    const g = p - 1, k = 24 + 24 * p + sy; let pn = 0
+    for (let sx = 0; sx < 40; sx++) {
+      const sb = csb[sy * 40 + sx]
+      if (sb.part === 0) { pn = blockSymbols16(sb.b16[g], pn, no, no, p, p === 1); it[k] += 1 + pn }
+      else for (const pair of sb.subs) { pn = blockSymbols(pair[g], p, pn, p === 1, no, no); it[k] += 1 + pn }
+    }
+  }
+  return it
+}
+/** raise the RD factor of every slice over the item limit (aiming 8% under it: items fall slowly with the factor, and
+ * the next search lowers s for the whole picture, which adds items back); true if any changed */
+function fitItems(enc) {
+  const it = itemsOf(enc), over = []
+  it.forEach((n, i) => { if (n > ITEM_LIMIT) { LSL[i] *= (n / (0.92 * ITEM_LIMIT)) ** 3; over.push(`${i}:${n}`) } })
+  if (over.length) console.log(`items over ${ITEM_LIMIT} in slice:count ${over.join(' ')}; their RD factor raised`)
+  return over.length > 0
+}
 /** tables from the letters an encoding uses: per context the cumulative frequencies (of 256) of letters 1..last */
 function buildTables(enc) {
   const cnt = new Float64Array(NCTX * 16)
@@ -547,7 +579,7 @@ function codeLuma(s, ty0 = 0, ty1 = 12) {
   let bits = 0, prevN = 0, n16 = 0
   for (let sy = ty0 * 4; sy < ty1 * 4; sy++) for (let sx = 0; sx < 80; sx++) {
     if (sx === 0) prevN = 0
-    const lam = lam0 / roiWeight((sx + 0.5) * 16, (sy + 0.5) * 16)
+    const lam = (lam0 * LSL[sy]) / roiWeight((sx + 0.5) * 16, (sy + 0.5) * 16)
     const pctx = cPart(sx % 20 > 0 ? sbs[sbs.length - 1].part : 0)
     let J16 = Infinity, b16
     if (PART) {
@@ -571,7 +603,7 @@ function codeLuma(s, ty0 = 0, ty1 = 12) {
     // four 8x8 (written into rec and modes; undone below if the 16x16 wins)
     let pn = prevN, b8 = PART ? COST[pctx * 16 + 1] : 0, d8 = 0
     const subs = SUBS.map(([i, j, noTR]) => {
-      const r = code8(rec, modes, st, lam0 / roiWeight((2 * sx + i + 0.5) * 8, (2 * sy + j + 0.5) * 8), 2 * sx + i, 2 * sy + j, pn, noTR)
+      const r = code8(rec, modes, st, (lam0 * LSL[sy]) / roiWeight((2 * sx + i + 0.5) * 8, (2 * sy + j + 0.5) * 8), 2 * sx + i, 2 * sy + j, pn, noTR)
       pn = r.n; b8 += r.bits; d8 += r.d; return r
     })
     if (J16 < d8 + lam * b8) {
@@ -643,7 +675,7 @@ function codeChroma(s, ty0 = 0, ty1 = 12) {
   const prevN = [0, 0]
   for (let sy = ty0 * 2; sy < ty1 * 2; sy++) for (let sx = 0; sx < 40; sx++) {
     if (sx === 0) prevN.fill(0)
-    const lam = lam0 / roiWeight((sx + 0.5) * 32, (sy + 0.5) * 32)
+    const lsl = Math.max(LSL[48 + sy], LSL[72 + sy]), lam = (lam0 * lsl) / roiWeight((sx + 0.5) * 32, (sy + 0.5) * 32)
     const pctx = cPart(sx % 10 > 0 ? sbs[sbs.length - 1].part : 0) + OC
     let J16 = Infinity, r16
     if (PARTC) {
@@ -696,7 +728,7 @@ function codeChroma(s, ty0 = 0, ty1 = 12) {
     const subs = SUBS.map(([i, j, noTR]) => {
       const r = code8C(i, j, noTR); b8 += r.bits; d8 += r.dW; pn[0] = r.ns[0]; pn[1] = r.ns[1]; return r.blocks
     })
-    function code8C(i, j, noTR) { return codeC8(recs, modes, st, lam0 / roiWeight((2 * sx + i + 0.5) * 16, (2 * sy + j + 0.5) * 16), 2 * sx + i, 2 * sy + j, pn, noTR) }
+    function code8C(i, j, noTR) { return codeC8(recs, modes, st, (lam0 * lsl) / roiWeight((2 * sx + i + 0.5) * 16, (2 * sy + j + 0.5) * 16), 2 * sx + i, 2 * sy + j, pn, noTR) }
     if (J16 < d8 + lam * b8) {
       for (let g = 0; g < 2; g++) for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) recs[g][(sy * 16 + y) * w + sx * 16 + x] = keep[g][y * 16 + x]
       for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) modes[(2 * sy + j) * 80 + 2 * sx + i] = r16.blocks[0].mode
@@ -722,8 +754,8 @@ function encodeRows(s, ty0, ty1) {
 }
 // --- worker threads -----------------------------------------------------------------------------------------------------
 if (!isMainThread) {
-  parentPort.on('message', ({ s, cost, ty0, ty1 }) => {
-    COST.set(cost)
+  parentPort.on('message', ({ s, cost, lsl, ty0, ty1 }) => {
+    COST.set(cost); LSL.set(lsl)
     const { y, c } = encodeRows(s, ty0, ty1)
     const rows = (a, w, r0, r1) => a.slice(r0 * w, r1 * w)
     parentPort.postMessage({
@@ -743,7 +775,7 @@ const ask = (wk, msg) => new Promise((ok, no) => {
 })
 async function encode(s) {
   if (!pool.length) { const { y, c } = encodeRows(s, 0, 12); return { bits: y.bits + c.bits, y, c } }
-  const parts = await Promise.all(pool.map((wk, i) => ask(wk, { s, cost: COST, ty0: RANGES[i][0], ty1: RANGES[i][1] })))
+  const parts = await Promise.all(pool.map((wk, i) => ask(wk, { s, cost: COST, lsl: LSL, ty0: RANGES[i][0], ty1: RANGES[i][1] })))
   S4096 = Math.round(s * 4096)
   // stitch, adding the bits in the one-thread order so the sums match to the last bit
   const y = { bits: 0, rec: new Int32Array(CW * CH), sbs: [], n16: 0 }
@@ -794,10 +826,12 @@ if (process.env.FIXS) {
   s = Math.ceil(best * 4096) / 4096
   enc = await encode(s); tab = buildTables(enc)
   console.log(`round ${round}: s ${s.toFixed(4)}, model bits ${enc.bits.toFixed(0)} of ${avail}, tables ${tab.bytes.length} bytes`)
+  if (round < 3) fitItems(enc) // the next round searches s again with the slices' new factors
 }
 // the real stream, with the tables built from its own letters; nudge s up if it overflows
 let bitsOut, starts, SS, STREAM_BITS
 for (;;) {
+  if (fitItems(enc)) { enc = await encode(s); tab = buildTables(enc); continue }
   bitsOut = []; starts = []
   let rc
   const flush = () => { if (rc) { const { c, len } = rc.finish(); for (let i = len - 1; i >= 0; i--) bitsOut.push(Number((c >> BigInt(i)) & 1n)) } }

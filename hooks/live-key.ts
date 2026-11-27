@@ -1072,7 +1072,7 @@ const head0 = () => ctl.at(vec2(2, 14))
 const head1 = () => ctl.at(vec2(3, 14))
 // The light term (light.mjs): an additive grey offset on its own 24 x 14 grid, in MV2's form, its block after the
 // motion's: word 3 = 1 << 23 | K << 20 | WB << 16 | CB << 12 | its first block word; T is always 32 samples a loop.
-// Its nodes live in MN's corner x 24..47, y 42..55, free in every layout but layered 48 x 28 (which then has no light).
+// Its nodes live in MN rows 56..63 (folded in two), below every motion layout, so it works with layered motion too.
 const LT = 32
 /** ctl (5, 14): the light's K (0: none), WB, CB, first block word, decoded once a frame (word reads are dear) */
 const lightHead = () => ctl.at(vec2(5, 14))
@@ -1103,13 +1103,16 @@ function curveNow(k: number, L: number): vec4 {
   return vec4(du, du * sc, 0, 1)
 }
 /** MN: node (i, j) (j from the top; layered: rows 28.. the parts' grid) of the motion: its displacement now, in pixels
- * of the motion frame; x 24.., y 42.. node (i - 24, j - 42) of the light (24 x 14): x its offset now (of 1).
+ * of the motion frame; rows 56..63 the light (24 x 14) folded in two: x < 24 its rows 0..7, x 24.. its rows 7..13 (row
+ * 7 in both, so every pair of rows LD mixes sits side by side), x the node's offset now (of 1).
  * Until the picture is done, cells (i, j < 28) hold the loading preview instead (thumbCell, j from the bottom), for LD.
  * Filtered linearly: LD reads a field between four nodes with one sample. Motion and light share one decoder path. */
-const MN: Buffer = buffer({ size: [48, 56], float: 16, filter: 'linear', wrap: 'clamp' }, q => {
-  const L = q.cell.x > 23.5 && q.cell.y > 41.5 && ctl.at(vec2(6, 14)).x > 0.5
-  const i = L ? q.cell.x - 24 : q.cell.x
-  const j = L ? q.cell.y - 42 : q.cell.y
+const MN: Buffer = buffer({ size: [48, 64], float: 16, filter: 'linear', wrap: 'clamp' }, q => {
+  const L = q.cell.y > 55.5
+  const half = L && q.cell.x > 23.5 ? 1 : 0
+  const i = q.cell.x - half * 24
+  const j = L ? q.cell.y - 56 + half * 7 : q.cell.y
+  if (L && (j > 13.5 || ctl.at(vec2(6, 14)).x < 0.5)) return vec4(0)
   if (!done()) return q.cell.y < 27.5 ? thumbCell(i, j) : vec4(0)
   const h0 = head0() // layered, grid x, grid y
   if (!L && (i > h0.y - 0.5 || j > (h0.x > 0.5 ? 56 : h0.z) - 0.5)) return vec4(0)
@@ -1239,20 +1242,22 @@ function partDist(x: number, y: number): number {
 const LD: Buffer = buffer({ size: [LDW, LDH], float: 16, filter: 'linear', wrap: 'clamp' }, q => {
   const u = (q.cell.x + 0.5) / LDW
   const vb = (q.cell.y + 0.5) / LDH
-  if (!done()) return MN.sample(vec2((clamp(u * 48 - 0.5, 0, 47) + 0.5) / 48, (clamp(vb * 28 - 0.5, 0, 27) + 0.5) / 56))
+  if (!done()) return MN.sample(vec2((clamp(u * 48 - 0.5, 0, 47) + 0.5) / 48, (clamp(vb * 28 - 0.5, 0, 27) + 0.5) / 64))
   const h0 = head0()
   const h1 = head1()
   // the point in node units (rows from the top), clamped to the outer nodes; MN filters between them
   const nu = (clamp(u * h0.y - 0.5, 0, h0.y - 1) + 0.5) / 48
   const nv = clamp((1 - vb) * h0.z - 0.5, 0, h0.z - 1) + 0.5
-  const b = MN.sample(vec2(nu, nv / 56))
-  // the light on its 24 x 14 nodes (0 without one: the corner then holds nothing, or layered 48 x 28's parts)
+  const b = MN.sample(vec2(nu, nv / 64))
+  // the light on its 24 x 14 nodes, folded into MN rows 56..63 (0 without one)
   const lit = lightHead().x > 0.5
-  const lt = lit ? MN.sample(vec2((clamp(u * 24 - 0.5, 0, 23) + 24.5) / 48, (clamp((1 - vb) * 14 - 0.5, 0, 13) + 42.5) / 56)).x : 0
+  const lv = clamp((1 - vb) * 14 - 0.5, 0, 13)
+  const lh = lv > 7 ? 1 : 0 // rows 7..13 sit in the right half, from MN row 56
+  const lt = lit ? MN.sample(vec2((clamp(u * 24 - 0.5, 0, 23) + 0.5 + lh * 24) / 48, (lv - lh * 7 + 56.5) / 64)).x : 0
   let dx = b.x * h1.x
   let dy = b.y * h1.y
   if (h0.x > 0.5) {
-    const f = MN.sample(vec2(nu, (nv + 28) / 56))
+    const f = MN.sample(vec2(nu, (nv + 28) / 64))
     const fx = f.x * h1.x
     const fy = f.y * h1.y
     const X = u * 1280
