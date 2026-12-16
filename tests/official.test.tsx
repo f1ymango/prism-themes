@@ -1,4 +1,7 @@
 import { expect, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
+import type { ThemeResult } from 'claude-code'
+import { prism } from './kit'
 
 import { officialPalette } from '../core/colors'
 import { glassFor, isOlderEngine, sceneName, sceneOf, schemeFor } from '../core/official'
@@ -30,8 +33,8 @@ test('official route: scene names, read under scene or id, and which errors mean
 })
 
 /** Starts Prism against a mocked engine whose theme.set answers with `answer`; returns the calls it saw. */
-async function startWith($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Parameters<typeof test>[1]>[1],
-  answer: (args: Record<string, unknown>) => { deny: string } | { value: unknown }) {
+async function startWith($: Parameters<TestBody>[0], on: Parameters<TestBody>[1],
+  answer: (args: Record<string, unknown>) => { deny: string } | { value: ThemeResult }) {
   const calls: Record<string, unknown>[] = []
   on('command.register', () => ({ value: { command: 'prism' } }))
   on('session.version', () => ({ value: { version: '2.1.326', base: '2.1.326' } }))
@@ -50,33 +53,33 @@ async function startWith($: Parameters<Parameters<typeof test>[1]>[0], on: Param
 
 test('2.1.324+: one theme.set carries the colours and the scene (no id beside it), and the doctor says so', async ($, on) => {
   const calls = await startWith($, on, () => ({ value: { isDrawn: true, requestId: 'backdrop' } }))
-  expect(((await $.command.run({ command: 'prism', args: 'use dusk' })) as { text?: string }).text?.startsWith('Theme: Dusk')).toBe(true)
+  expect(((await $.command.run(prism('use dusk'))) as { text?: string }).text?.startsWith('Theme: Dusk')).toBe(true)
   const last = calls.at(-1) as { backdrop: Record<string, unknown>; colors: { v: number; label: string; inputs: Record<string, unknown> }; overrideColorScheme?: string }
   expect(last.backdrop).toEqual({ scene: 'prism-gradient-dusk', glass: { blur: 14, tint: dusk.palette.bg, opacity: 0.4 } })
   expect(last.colors.v).toBe(1)
   expect(last.colors.label).toBe('Dusk')
   expect(Object.keys(last.colors.inputs)).toEqual(['dark'])
   expect(last.overrideColorScheme).toBe('dark')
-  const doctor = ((await $.command.run({ command: 'prism', args: 'doctor' })) as { text?: string }).text ?? ''
+  const doctor = ((await $.command.run(prism('doctor'))) as { text?: string }).text ?? ''
   expect(doctor.includes('official backdrop: drawing')).toBe(true)
   expect(doctor.includes('official colours: painted by the desktop app')).toBe(true)
 })
 
 test('a session the desktop app is not showing: colours are sent, and the doctor says the app paints them when shown', async ($, on) => {
   await startWith($, on, () => ({ value: { isDrawn: false, requestId: 'theme', reason: 'no attached desktop client' } }))
-  await $.command.run({ command: 'prism', args: 'use dusk' })
-  const doctor = ((await $.command.run({ command: 'prism', args: 'doctor' })) as { text?: string }).text ?? ''
+  await $.command.run(prism('use dusk'))
+  const doctor = ((await $.command.run(prism('doctor'))) as { text?: string }).text ?? ''
   expect(doctor.includes('official colours: sent to the desktop app')).toBe(true)
 })
 
 test('2.1.323: an engine with no colours gets the backdrop alone, and the page keeps the palette', async ($, on) => {
   const calls = await startWith($, on, args =>
     args.colors ? { deny: 'theme.set does not know the attribute colors' } : { value: { isDrawn: true, requestId: 'backdrop' } })
-  await $.command.run({ command: 'prism', args: 'use dusk' })
+  await $.command.run(prism('use dusk'))
   const last = calls.at(-1)!
   expect(last.colors).toBe(undefined)
   expect((last.backdrop as { scene: string }).scene).toBe('prism-gradient-dusk')
-  const doctor = ((await $.command.run({ command: 'prism', args: 'doctor' })) as { text?: string }).text ?? ''
+  const doctor = ((await $.command.run(prism('doctor'))) as { text?: string }).text ?? ''
   expect(doctor.includes('official colours: not available')).toBe(true)
 })
 

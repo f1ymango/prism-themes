@@ -89,7 +89,7 @@ Then, in a Code session in Claude Desktop:
 | | Official route | Extension (optional) |
 | --- | --- | --- |
 | How | Claude Code's own theme API, `$.theme.set`, the same route as Anthropic's `theme-examples` plugin | a content script in the app's React DevTools extension slot, loaded when `REACT_PROFILE=1` |
-| What | the theme's colours, gradient backgrounds and SVG backgrounds up to 128 KB, the app's own panel glass (from `panels.style`, `panels.tint` and `panels.blur`), and the light or dark hint | fonts, corners, stylesheets, reactions; picture, slideshow and video backgrounds; colours where the official route can't paint them |
+| What | the theme's colours, gradient backgrounds and SVG backgrounds up to 128 KB, the app's own panel glass (from `panels.style`, `panels.tint` and `panels.blur`), the light or dark hint, and the style of messages, headings and tool rows (a generic font, message boxes, corners) | exact font families, corners elsewhere, stylesheets, reactions; picture, slideshow and video backgrounds; colours where the official route can't paint them |
 | Needs | a Claude Desktop that draws themes | one install and a restart |
 
 Prism sends everything the official route can carry through it first, colours and backdrop in one call. The extension
@@ -100,6 +100,11 @@ paints the colours and the backdrop.
   (`hooks/make-colors.js`, copied unchanged from Claude Code's plugin-authoring skill), so the app works out every
   surface, border and fill from the theme's palette. When Desktop would refuse a palette for low contrast, Prism raises
   the secondary and muted text until it is accepted; if none is, the extension keeps painting that theme's colours.
+- **Style**: the desktop app draws messages, headings and tool rows from the theme. Prism derives it from the
+  palette, the font (as the nearest generic font: sans, serif, mono, code or cursive) and the corners, and a theme
+  file can override any part of it (`style`, see the make-theme skill). Every text colour Prism sets sits on an
+  opaque fill of its own, so it stays readable over a backdrop. A Claude Code that does not take `style` gets the
+  theme without it, and `/prism doctor` says so. `/prism set style off` keeps the app's own look for these.
 - **Backdrops**: every shape of the call so far is supported: `scene` with `overrideColorScheme` (2.1.323 and later),
   `id` with `colorScheme` (2.1.319 and later), and `$.ui.backdrop` (earlier).
 
@@ -111,7 +116,7 @@ paints the colours and the backdrop.
 | `/prism use <id>` | switch theme for this session |
 | `/prism bg <file or folder>` | your own background: a picture, an animated SVG, a video, a folder of pictures (a slideshow), or a folder holding one video (a Wallpaper Engine wallpaper) |
 | `/prism bg off` | back to the theme's own background |
-| `/prism motion off`, `/prism motion on` | a live wallpaper holds still on its picture, or moves again |
+| `/prism motion off`, `/prism motion on` | a live wallpaper holds still on its picture, or moves again (in Claude Desktop also **Pause wallpaper** / **Play wallpaper** beside the prompt) |
 | `/prism set` | list every adjustable part, its value and its range (see below) |
 | `/prism set <key> <value>` | change one, e.g. `/prism set panels.blur 0` |
 | `/prism reset <key>`, `/prism reset all` | back to the defaults |
@@ -140,6 +145,7 @@ They apply on top of whichever theme is on, and stay when you switch themes.
 | `background.interval` | 5–3600 s | the theme's | seconds per picture in a slideshow |
 | `text.halo` | 0–20 px | 8 | glow around text over a background (0 turns it off) |
 | `reactions` | on, off | on | composer glow while a tool runs, shake on errors, edge glow while waiting |
+| `style` | on, off | on | the theme's fonts, message boxes and tool rows, drawn by the desktop app |
 
 Shortcuts: `/prism glass`, `blur`, `panels`, `dim`, `fit` and `every` set `panels.tint`, `panels.blur`,
 `panels.style`, `background.dim`, `background.fit` and `background.interval`. For crisp panels like a sheet of
@@ -170,6 +176,8 @@ after you approve it. Or write one yourself: a theme is a JSON file in
 }
 ```
 
+A theme can also say how the desktop app draws messages, headings and tool rows (`"style"`: fonts, sizes, message
+boxes with colours, gradients or drawn fills, borders, corners, a slight tilt, up to four rules that take turns).
 The full format, with stylesheets and the attributes they can react to, is in
 [skills/make-theme/SKILL.md](skills/make-theme/SKILL.md). [examples/](examples/) has a light/dark theme and a
 `rules.json` that picks themes by project folder and time of day (it goes in `.claude\prism-themes\`).

@@ -34,6 +34,8 @@ export const SETTINGS: SettingDef[] = [
     help: 'glow around text over a background, for readability (0 turns it off)' },
   { key: 'reactions', spec: { type: 'choice', choices: ['on', 'off'] }, fallback: 'on',
     help: 'composer glow while a tool runs, shake on errors, edge glow while waiting for you' },
+  { key: 'style', spec: { type: 'choice', choices: ['on', 'off'] }, fallback: 'on',
+    help: 'the theme\'s fonts, message boxes and tool rows, drawn by the desktop app (off: the app\'s own)' },
 ]
 
 /** The short commands that came first, kept working: /prism glass 0.3 is /prism set panels.tint 0.3. */

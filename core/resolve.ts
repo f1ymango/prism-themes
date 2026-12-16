@@ -1,5 +1,6 @@
 // C2: one theme → what each tier draws. The mod does all the deriving; the page only applies data.
 import type { Provider } from './media'
+import type { StyleOverride } from './style'
 import { FONT_VARS, isFont, modeOf, rgba, varsOf } from './palette'
 import type { Palette } from './palette'
 import { BASE_RULES, REACTION_RULES, ROLES, TITLEBAR_CSS, WALL_RULES } from './roles'
@@ -26,6 +27,8 @@ export type Theme = {
   tokens?: Record<string, string>
   /** the theme's own stylesheet, already checked */
   css?: string
+  /** the theme file's own `style`, laid over the one Prism derives (core/style.ts); false: none */
+  style?: StyleOverride | false
   /** where it came from */
   source?: 'builtin' | 'user'
 }

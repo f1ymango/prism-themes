@@ -1,4 +1,5 @@
 import { expect, test } from 'claude-code/testing'
+import { prism } from './kit'
 
 import { resolve } from '../core/resolve'
 import type { Payload } from '../core/resolve'
@@ -63,7 +64,7 @@ test('the commands: /prism set lists and changes, the shortcuts still work, rese
   on('theme.set', () => ({ value: { isDrawn: false, reason: 'none' } }))
   on('theme.clear', () => ({ value: { isDrawn: false, reason: 'none' } }))
   on('command.register', () => ({ value: { command: 'prism' } }))
-  const run = async (args: string) => ((await $.command.run({ command: 'prism', args })) as { text?: string }).text ?? ''
+  const run = async (args: string) => ((await $.command.run(prism(args))) as { text?: string }).text ?? ''
 
   expect((await run('set')).includes('panels.blur          0px (set)')).toBe(true) // the old values moved in
   expect(stored.get('settings')).toEqual({ 'panels.tint': 0.55, 'panels.blur': 0 })

@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, ThemeColors } from 'claude-code'
+import type { EngineInterface, Register, ThemeColors, ThemeStyle } from 'claude-code'
 
 import type { Discovery } from '../core/discover'
 import { alertText, describeError, doctorLines, healthFile, partName, record, settle, stripText } from '../core/health'
@@ -11,6 +11,10 @@ import { CHANNEL_KINDS, cellsRate, channelProbe, type ChannelKind, type ChannelP
 import { OFFICIAL_SVG_MAX, glassFor, isOlderEngine, sceneName, sceneOf, schemeFor } from '../core/official'
 import type { Glass } from '../core/official'
 import { slugOf } from '../core/removal'
+import { updateStore } from '../core/store'
+import type { CasStore } from '../core/store'
+import { deriveStyle, mergeStyle, withMessageTokens } from '../core/style'
+import { modeOf } from '../core/palette'
 import { makeColors } from './make-colors.js'
 import { gradientSvg, resolve } from '../core/resolve'
 import type { Panels, Theme } from '../core/resolve'
@@ -26,6 +30,7 @@ import {
 } from './host'
 import { join } from '../core/discover'
 import type { Library, PulseKind, SessionEvent, SessionState } from './host'
+import type { MotionChipProps } from './motion-chip'
 
 const P = 'prism-themes'
 const isOpen = atom({ plugin: 'prism-themes', key: 'isOpen' } as const, false)
@@ -51,6 +56,25 @@ let backdropSet = false
 let backdropShape: 'scene' | 'nested' | 'older' | undefined
 /** Whether this engine takes `colors` in $.theme.set (2.1.324+), once learnt. */
 let colorsTaken: boolean | undefined
+/** Whether this engine takes `style` in $.theme.set, once learnt; and what the last set did with it. */
+let styleTaken: boolean | undefined
+/**
+ * How long the session start and the extension install took: `own` is the hook's own time, what its budget counts
+ * (40 s on an engine with no JIT, 2.1.339+; 10 s before), and `wall` includes the $ calls it waited on.
+ */
+const hookTimes: Record<'start' | 'install', { own?: number; budget?: number; wall: number } | undefined> = { start: undefined, install: undefined }
+type Budget = { ms: number; remainingMs: number }
+function timeHook(which: 'start' | 'install', t0: number, budget: Budget | undefined) {
+  const own = budget && Number.isFinite(budget.remainingMs) && budget.ms > 0 ? Math.max(0, budget.ms - budget.remainingMs) : undefined
+  hookTimes[which] = { own, budget: budget?.ms || undefined, wall: Date.now() - t0 }
+}
+const timeText = (which: 'start' | 'install') => {
+  const h = hookTimes[which]
+  if (!h) return 'not timed yet'
+  const own = h.own === undefined ? '' : `${(h.own / 1000).toFixed(2)} s of its own time${h.budget ? ` (limit ${h.budget / 1000} s)` : ''}, `
+  return `${own}${(h.wall / 1000).toFixed(2)} s in all`
+}
+let styleState: 'sent' | 'off' | 'older' | 'none' | { refused: string } = 'none'
 /** The engine took the theme's colours ($.theme.set colors): the page leaves its palette tokens to the app while the app shows them. */
 let colorsSent = false
 /** A picture background drawn as an official backdrop: its scene name and SVG source, for the Backdrop hook. */
@@ -100,11 +124,27 @@ async function readBeats($: EngineInterface): Promise<Record<string, number>> {
 }
 async function beat($: EngineInterface) {
   if (!liveScene || liveScene.native) return
-  const all = await readBeats($)
-  const now = Date.now()
-  for (const [k, t] of Object.entries(all)) if (typeof t !== 'number' || now - t > 2 * REST_MS) delete all[k]
-  all[beatId] = now
-  await $.store.set('liveBeats', all).catch(() => undefined)
+  // every Prism load stamps its own entry: a compare-and-set keeps another session's stamp written meanwhile
+  await updateStore(storeOf($), 'liveBeats', v => {
+    const all: Record<string, number> = v && typeof v === 'object' ? { ...(v as Record<string, number>) } : {}
+    const now = Date.now()
+    for (const [k, t] of Object.entries(all)) if (typeof t !== 'number' || now - t > 2 * REST_MS) delete all[k]
+    all[beatId] = now
+    return all
+  }, { cas: casOk() }).catch(() => undefined)
+}
+/** $.store for core/store.ts: the engine wants every call spelled $.store.get(...) where it is made. */
+const storeOf = ($: EngineInterface): CasStore => ({
+  get: (key, o) => (o ? $.store.get(key, o) : $.store.get(key)),
+  set: (key, value, o) => (o ? $.store.set(key, value, o) : $.store.set(key, value)),
+})
+/** Whether to try $.store's compare-and-set (Claude Code 2.1.333+): yes unless the engine is known to be older. */
+const casOk = () => !engineVersion || atLeast(engineVersion, '2.1.333')
+/** True when version `v` (a.b.c) is `min` or later. */
+function atLeast(v: string, min: string) {
+  const a = v.split(/[.-]/).map(Number), b = min.split('.').map(Number)
+  for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== b[i]) return (a[i] ?? 0) > b[i]!
+  return true
 }
 /** At a session start with a live backdrop: wait out the page's rest if the last Prism load that drew it just ended. */
 async function remountAfterRest($: EngineInterface, id: string) {
@@ -249,13 +289,26 @@ type BackdropCalls = {
 }
 
 /** The theme's official colours, or undefined (and a note) when Desktop would refuse the palette. Throws on a bad colour. */
-function officialColors(t: Theme): ThemeColors | undefined {
+function officialColors(t: Theme, messages: boolean): ThemeColors | undefined {
   const out = officialPalette(t, makeColors)
-  if (out.refused) throw new Error(`${t.name}'s colours stay with the page: ${out.refused}`)
-  return out.theme
+  if (!out.theme) throw new Error(`${t.name}'s colours stay with the page: ${out.refused}`)
+  // the four message colours Desktop reads, which the derived style names (core/style.ts)
+  return messages ? { ...out.theme, inputs: withMessageTokens(out.theme.inputs, palettesOf(t)) } : out.theme
 }
 
-type Look = { colors?: ThemeColors; scene?: string; glass: Glass; scheme?: 'light' | 'dark' }
+/** A theme's palettes by mode: both for a light/dark theme, else its one palette under its own mode. */
+const palettesOf = (t: Theme) => (t.variants ? { ...t.variants } : { [modeOf(t.palette)]: t.palette })
+
+/** The style sent with a theme: Prism's own from its palette, font and corners, with the theme file's laid over it. */
+function styleFor(t: Theme | undefined, s: Settings, backdrop: boolean, glass: Glass): ThemeStyle | undefined {
+  if (!t || choice(s, 'style') === 'off') return undefined
+  const own = deriveStyle({
+    palettes: palettesOf(t), font: t.font, radius: t.radius?.base, backdrop, glassOpacity: glass === false ? 1 : glass.opacity,
+  })
+  return mergeStyle(own, t.style)
+}
+
+type Look = { colors?: ThemeColors; scene?: string; glass: Glass; scheme?: 'light' | 'dark'; style?: ThemeStyle }
 
 /**
  * Sets Prism's look the official way, by whichever shape this engine takes, newest first (core/official.ts):
@@ -266,18 +319,29 @@ async function setOfficialLook($: EngineInterface, look: Look): Promise<Backdrop
   const none = { isDrawn: false, reason: 'nothing to draw: this Claude Code takes no colours, and the theme has no backdrop', colors: false }
   if (!backdropShape || backdropShape === 'scene') {
     let colors = colorsTaken === false ? undefined : look.colors
+    let style = styleTaken === false ? undefined : look.style
     for (;;) {
-      if (!colors && !scene) return none
+      if (!colors && !scene && !style) return none
       try {
         const res = await ($ as unknown as BackdropCalls).theme.set({
           ...(scene ? { backdrop: { scene, glass } } : {}),
           ...(colors ? { colors } : {}),
+          ...(style ? { style } : {}),
           ...(scheme ? { overrideColorScheme: scheme } : {}),
         })
         backdropShape = 'scene'
         if (colors) colorsTaken = true
+        if (style) { styleTaken = true; styleState = 'sent' }
         return { ...res, colors: !!colors }
       } catch (err) {
+        // A build that does not know `style` refuses the whole set, and so does one that finds a value out of range:
+        // set the theme again without it. Only the first means this engine never takes one.
+        if (style) {
+          if (isOlderEngine(err) && /style/.test(describeError(err))) { styleTaken = false; styleState = 'older' }
+          else styleState = { refused: describeError(err) }
+          style = undefined
+          continue
+        }
         // 2.1.323: no colours yet; try again with the backdrop alone
         if (colors && isOlderEngine(err, 'colors')) { colorsTaken = false; colors = undefined; continue }
         if (!isOlderEngine(err, 'overrideColorScheme') && !isOlderEngine(err, 'scene')) throw err
@@ -286,6 +350,8 @@ async function setOfficialLook($: EngineInterface, look: Look): Promise<Backdrop
     }
   }
   if (!scene) return none
+  // the older shapes of the call take no style
+  if (look.style && styleState === 'none') styleState = 'older'
   return { ...(await setOlderBackdrop($, scene, glass, scheme)), colors: false }
 }
 
@@ -321,6 +387,12 @@ const COLORS_TEXT: Record<ColorsState, string> = {
   older: 'not available: this Claude Code is older than 2.1.324, so the page paints them',
   sent: 'sent to the desktop app, which paints them while it shows this session (the page steps aside then)',
 }
+
+const styleText = () => styleState === 'sent' ? 'sent to the desktop app with the theme'
+  : styleState === 'off' ? 'off (/prism set style on sends it)'
+    : styleState === 'older' ? 'not available: this Claude Code does not take a style yet'
+      : styleState === 'none' ? 'none for this theme'
+        : `refused, so the theme was set without it: ${styleState.refused}`
 
 const failure = (part: string) => problems.find(p => p.part === part)?.detail ?? 'unknown error'
 
@@ -364,8 +436,19 @@ async function loadSettings($: EngineInterface): Promise<Settings> {
   const moved = migrateLegacy({
     panels: await $.store.get('panels'), panelTint: await $.store.get('panelTint'), panelBlur: await $.store.get('panelBlur'),
   })
-  await $.store.set('settings', moved)
-  return moved
+  // another session may move them in at the same time, or have changed one since: what stands wins
+  const out = await updateStore(storeOf($), 'settings', v => (v && typeof v === 'object' ? cleanSettings(v) : moved), { cas: casOk() })
+  return out.value
+}
+/** Changes the settings by a read-change-write that keeps what another session wrote meanwhile ($.store is shared). */
+async function changeSettings($: EngineInterface, change: (s: Settings) => void): Promise<Settings> {
+  await loadSettings($)
+  const out = await updateStore(storeOf($), 'settings', v => {
+    const s = cleanSettings(v)
+    change(s)
+    return s
+  }, { cas: casOk() })
+  return out.value
 }
 const num = (s: Settings, k: string) => (typeof s[k] === 'number' ? (s[k] as number) : undefined)
 const choice = (s: Settings, k: string) => (typeof s[k] === 'string' ? (s[k] as string) : undefined)
@@ -460,11 +543,14 @@ async function applyTheme($: EngineInterface, id: string) {
   }
   // the theme's palette as the desktop app's own colours (2.1.324+); a palette Desktop would refuse stays with the page
   colorsSent = false
-  const colors = t && colorsTaken !== false ? await guard($, 'colors', async () => officialColors(t), 'note') : undefined
-  if (scene || colors) {
-    const s = await loadSettings($)
-    const glass = glassFor(t, { panels: choice(s, 'panels.style') as Panels | undefined, panelTint: num(s, 'panels.tint'), panelBlur: num(s, 'panels.blur') })
-    const res = await guard($, 'backdrop', () => setOfficialLook($, { colors, scene, glass, scheme: schemeFor(t) }), 'note')
+  const s = await loadSettings($)
+  const glass = glassFor(t, { panels: choice(s, 'panels.style') as Panels | undefined, panelTint: num(s, 'panels.tint'), panelBlur: num(s, 'panels.blur') })
+  // how the desktop app draws messages and tool rows (core/style.ts); an engine that refused it once gets none
+  const style = styleTaken === false ? undefined : styleFor(t, s, !!scene, glass)
+  const colors = t && colorsTaken !== false ? await guard($, 'colors', async () => officialColors(t, !!style), 'note') : undefined
+  styleState = !t ? 'none' : choice(s, 'style') === 'off' ? 'off' : styleTaken === false ? 'older' : 'none'
+  if (scene || colors || style) {
+    const res = await guard($, 'backdrop', () => setOfficialLook($, { colors, scene, glass, scheme: schemeFor(t), style }), 'note')
     if (liveScene) startNote($, `backdrop ${scene}: ${!res ? 'failed' : res.isDrawn ? 'drawn' : `not drawn (${res.reason ?? '?'})`}`)
     if (res && (res.isDrawn || res.colors)) backdropSet = true
     colorsSent = !!res?.colors
@@ -486,7 +572,11 @@ async function applyTheme($: EngineInterface, id: string) {
   const effective = (choice(await loadSettings($), 'panels.style') as Panels | undefined) ?? t?.panels ?? 'glass'
   await update($, panels, () => effective)
   $.ui.status(statusOf(t, 'idle'))
+  // the motion button beside the prompt shows only with a wallpaper the shader moves
+  const control = !!liveScene?.key && !liveScene.native
+  if (control !== motionControl) { motionControl = control; $.ui.invalidate('ui.render') }
 }
+let motionControl = false
 
 async function pickTheme($: EngineInterface, id: string) {
   manual = true
@@ -518,6 +608,7 @@ async function runBusy($: EngineInterface, work: () => Promise<void>) {
 }
 
 async function onInstall($: EngineInterface) {
+  const t0 = Date.now()
   await runBusy($, async () => {
     const done = await guard($, 'install', async () => {
       await refresh($)
@@ -529,6 +620,7 @@ async function onInstall($: EngineInterface) {
     })
     if (!done) $.ui.toast(`Prism couldn't install the extension: ${failure('install')}. /prism doctor`)
   })
+  timeHook('install', t0, undefined)
 }
 
 async function onRemove($: EngineInterface) {
@@ -561,7 +653,9 @@ async function doctor($: EngineInterface): Promise<string> {
     ...discovery.evidence.map(e => `  ${e}`),
     `  official backdrop: ${!t1 ? 'not tried yet' : t1.isDrawn ? 'drawing' : `unavailable (${t1.reason ?? '?'})`}`,
     `  official colours: ${COLORS_TEXT[await read($, colorsState)]}${problems.some(p => p.part === 'colors') ? ` (${failure('colors')})` : ''}`,
+    `  official style (messages, headings, tool rows): ${styleText()}`,
     `  extension: ${t2?.state ?? 'unknown'}${t2?.slot ? ` at ${t2.slot}` : ''}`,
+    `  session start: ${timeText('start')}; extension install: ${timeText('install')}`,
     '',
     `Your themes: ${library.dir ? `${library.dir}\\themes` : 'no home folder'}`,
     `  ${library.themes.length ? library.themes.map(t => `${t.name} (${t.id})`).join(', ') : 'none yet'}`,
@@ -587,19 +681,17 @@ async function doctor($: EngineInterface): Promise<string> {
 async function changeSetting($: EngineInterface, key: string, raw: string): Promise<string> {
   const def = findSetting(key)
   if (typeof def === 'string') return def
-  const settings = await loadSettings($)
-  if (raw.trim().toLowerCase() === 'default') {
-    delete settings[def.key]
-  } else {
-    if (!raw.trim()) {
-      const now = settings[def.key] ?? def.fallback
-      return `${def.key}: ${now ?? 'the theme\'s own'}. ${def.help}. Change it with /prism set ${def.key} <value>.`
-    }
-    const parsed = parseValue(def, raw)
-    if ('error' in parsed) return `Usage: /prism set ${def.key} <value> — ${parsed.error}, or default`
-    settings[def.key] = parsed.value
+  const isDefault = raw.trim().toLowerCase() === 'default'
+  if (!isDefault && !raw.trim()) {
+    const now = (await loadSettings($))[def.key] ?? def.fallback
+    return `${def.key}: ${now ?? 'the theme\'s own'}. ${def.help}. Change it with /prism set ${def.key} <value>.`
   }
-  await $.store.set('settings', settings)
+  const parsed = isDefault ? undefined : parseValue(def, raw)
+  if (parsed && 'error' in parsed) return `Usage: /prism set ${def.key} <value> — ${parsed.error}, or default`
+  const settings = await changeSettings($, s => {
+    if (!parsed) delete s[def.key]
+    else s[def.key] = parsed.value
+  })
   await applyTheme($, await read($, current))
   const v = settings[def.key]
   const unit = def.spec.type === 'number' && def.spec.unit ? def.spec.unit : ''
@@ -648,12 +740,7 @@ ${CENSUS_LEGEND}
     case 'motion': {
       const v = value.toLowerCase()
       if (!['on', 'off'].includes(v)) return `Usage: /prism motion on|off — now ${motionOff ? 'off' : 'on'}`
-      motionOff = v === 'off'
-      await $.store.set('motionOff', motionOff)
-      $.ui.invalidate('ui.render')
-      return motionOff
-        ? 'Motion off: a live wallpaper holds still on its picture. /prism motion on brings the motion back.'
-        : 'Motion on: the live wallpaper moves again.'
+      return setMotion($, v === 'off')
     }
     case 'livedebug': {
       const v = value.toLowerCase()
@@ -706,15 +793,13 @@ ${CENSUS_LEGEND}
     }
     case 'reset': {
       if (!value) return 'Usage: /prism reset <key> — or /prism reset all'
-      const settings = await loadSettings($)
       let done = 'All settings are back to their defaults.'
       if (value.toLowerCase() === 'all') {
         await $.store.set('settings', {})
       } else {
         const def = findSetting(value)
         if (typeof def === 'string') return def
-        delete settings[def.key]
-        await $.store.set('settings', settings)
+        await changeSettings($, s => { delete s[def.key] })
         done = `${def.key} is back to its default (${def.fallback ?? 'the theme\'s own'}).`
       }
       await applyTheme($, await read($, current))
@@ -785,6 +870,25 @@ ${CENSUS_LEGEND}
   return next ? `Background: ${next.provider}, ${next.files.length} file(s), fit ${next.fit}, dim ${next.dim}.${note}` : 'Background removed.'
 }
 
+/** /prism motion on|off and the button beside the prompt: a live key wallpaper holds still, or moves again. */
+async function setMotion($: EngineInterface, off: boolean): Promise<string> {
+  motionOff = off
+  await $.store.set('motionOff', motionOff)
+  $.ui.invalidate('ui.render')
+  return motionOff
+    ? 'Motion off: a live wallpaper holds still on its picture. /prism motion on brings the motion back.'
+    : 'Motion on: the live wallpaper moves again.'
+}
+
+/** The motion cell's label for the room beside the prompt, and what a click asks for; undefined when it won't fit. */
+let lastChipColumns = 40
+function motionChip(columns: number): MotionChipProps | undefined {
+  lastChipColumns = columns
+  const long = motionOff ? '▶ Play wallpaper' : '⏸ Pause wallpaper'
+  const label = columns >= long.length ? long : motionOff ? '▶' : '⏸'
+  return columns >= label.length ? { label, motion: motionOff ? 'on' : 'off' } : undefined
+}
+
 /** C5: tell this session's window what Claude is doing. Never blocks or fails the event it rides on. */
 function signal($: EngineInterface, kind: PulseKind | '', tool: string, now: SessionState = event.state) {
   void (async () => {
@@ -823,6 +927,7 @@ const customText = (c: Custom | null) =>
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
+    const t0 = Date.now()
     const out = await next(e)
     cwd = e.cwd
     manual = false
@@ -867,6 +972,8 @@ export const register: Register = on => {
       lastGood = engineVersion
     }
     await publishHealth($)
+    timeHook('start', t0, (next as unknown as { budget?: Budget }).budget)
+    startNote($, `session start took ${timeText('start')}`)
     return out
   })
 
@@ -971,6 +1078,28 @@ export const register: Register = on => {
     const t = allThemes().find(x => sceneName('gradient', x.id) === scene || x.id === scene)
     if (!t?.background) return next(e)
     return <Svg source={gradientSvg(t.background)} alt={`${t.name} background`} />
+  })
+
+  // Desktop's cells beside the prompt (Claude Code 2.1.331+): a live wallpaper's motion, on or off, as /prism motion.
+  // Shown only while a wallpaper the shader moves is on, where motion off holds it still. A cell draws no Button, so
+  // a Client (hooks/motion-chip.tsx) draws the label and posts the click.
+  on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
+    if (e.surface !== 'desktop' || !liveScene?.key || liveScene.native) return next(e)
+    const els = $.ui.resolve(e)
+    if (!('Client' in els)) return next(e)
+    const { Client } = els
+    const props = motionChip(e.props.maxColumns)
+    if (!props) return next(e)
+    return <Client key="prism-motion" module="./motion-chip.tsx" props={props} width={props.label.length} height={1} />
+  })
+
+  on('ui.message', async ($, e, next) => {
+    if (e.element !== 'prism-motion') return next(e)
+    const want = (e.data as { motion?: unknown } | null)?.motion
+    if (want !== 'on' && want !== 'off') return next(e)
+    $.ui.toast(await setMotion($, want === 'off'))
+    const props = motionChip(lastChipColumns)
+    return props ? { props } : {}
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
