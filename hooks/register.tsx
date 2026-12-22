@@ -463,7 +463,7 @@ async function applyTheme($: EngineInterface, id: string) {
   const colors = t && colorsTaken !== false ? await guard($, 'colors', async () => officialColors(t), 'note') : undefined
   if (scene || colors) {
     const s = await loadSettings($)
-    const glass = glassFor(t, { panels: choice(s, 'panels.style') as Panels | undefined, panelTint: num(s, 'panels.tint'), panelBlur: num(s, 'panels.blur') })
+    const glass = glassFor(t, { panels: choice(s, 'panels.style') as Panels | undefined, panelTint: num(s, 'panels.tint'), panelBlur: num(s, 'panels.blur'), panelColor: choice(s, 'panels.color') })
     const res = await guard($, 'backdrop', () => setOfficialLook($, { colors, scene, glass, scheme: schemeFor(t) }), 'note')
     if (liveScene) startNote($, `backdrop ${scene}: ${!res ? 'failed' : res.isDrawn ? 'drawn' : `not drawn (${res.reason ?? '?'})`}`)
     if (res && (res.isDrawn || res.colors)) backdropSet = true

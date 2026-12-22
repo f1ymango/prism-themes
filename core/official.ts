@@ -15,12 +15,16 @@ import type { Panels, Theme } from './resolve'
 
 export type Glass = { blur: number; tint: string; opacity: number } | false
 
-/** The panel glass the desktop app frosts over an official backdrop, from Prism's own panel settings. */
-export function glassFor(t: Theme | undefined, opts: { panels?: Panels; panelTint?: number; panelBlur?: number }): Glass {
+/**
+ * The panel glass the desktop app frosts over an official backdrop, from Prism's own panel settings. Desktop uses blur
+ * and opacity as given behind the conversation only: the side panels keep its own floor (74% tint in dark mode, 88% in
+ * light, at least 56 px of blur; Desktop 19.39161), so there the tint's colour is all a theme decides.
+ */
+export function glassFor(t: Theme | undefined, opts: { panels?: Panels; panelTint?: number; panelBlur?: number; panelColor?: string }): Glass {
   const style = opts.panels ?? t?.panels ?? 'glass'
   if (style === 'solid') return false
   const blur = Math.max(0, Math.min(40, opts.panelBlur ?? 14))
-  const tint = t ? (t.variants ? t.variants.dark.bg : t.palette.bg) : '#000000'
+  const tint = opts.panelColor ?? (t ? (t.variants ? t.variants.dark.bg : t.palette.bg) : '#000000')
   return style === 'clear' ? { blur: 0, tint, opacity: 0 } : { blur, tint, opacity: Math.max(0, Math.min(0.9, opts.panelTint ?? 0.4)) }
 }
 
