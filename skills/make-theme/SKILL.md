@@ -93,13 +93,15 @@ Prefer the palette, typography and shape layers.
 ## Selection rules (optional)
 
 `rules.json` in the parent folder (`.claude\prism-themes\rules.json`) picks themes automatically. The first rule that
-matches wins, and the person's own pick in `/prism` overrides rules for that session:
+matches wins, and the person's own pick in `/prism` overrides rules for that session. A pick also becomes the
+default for new sessions: the rule with no `when`, last in the list:
 
 ```json
 [
   { "when": { "project": "C:/Projects/my-app*", "time": "19:00-07:00" }, "use": "harbor" },
   { "when": { "project": "C:/Projects/my-app*" }, "use": "parchment" },
-  { "when": { "time": "22:00-06:00" }, "use": "dusk" }
+  { "when": { "time": "22:00-06:00" }, "use": "dusk" },
+  { "use": "rain" }
 ]
 ```
 
