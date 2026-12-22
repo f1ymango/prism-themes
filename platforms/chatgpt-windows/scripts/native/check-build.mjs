@@ -1,3 +1,4 @@
+import { exerciseSurfaces } from './surface-fixture.mjs';
 import assert from 'node:assert/strict';
 import { readFile, mkdir } from 'node:fs/promises';
 import { resolve, join, dirname } from 'node:path';
@@ -46,25 +47,10 @@ try {
   const applied = await renderer.evaluate(wallpaperExpression('apply', { runId: owner, image, settings: { dim: .4, controls: false }, ttlMs: 15000 }));
   assert.ok(applied.visible && applied.count === 1 && applied.surfaceCount > 0);
   result.checks.imageVisible = true;
-  const shellSurfaces = await renderer.evaluate(`(()=>{
-    const owner=${JSON.stringify(owner)};
-    return [...document.querySelectorAll('#root main[data-app-shell-main-surface="default"],#root [data-app-shell-workspace="true"] > [data-app-shell-surface-backing="true"]')].filter(element=>{
-      const rect=element.getBoundingClientRect(),style=getComputedStyle(element);
-      return style.visibility==='visible'&&rect.width>=innerWidth*.3&&rect.height>=innerHeight*.5;
-    }).map(element=>({owned:element.getAttribute('data-prism-wallpaper-surface')===owner,background:getComputedStyle(element).backgroundColor}));
-  })()`);
-  assert.ok(shellSurfaces.every(surface=>surface.owned&&surface.background==='rgba(0, 0, 0, 0)'), 'A reviewed app-shell layer still hides the wallpaper');
-  result.checks.surfacesTransparent = true;
-  const decorativeFades = await renderer.evaluate(`(()=>{
-    const selectors='#root [data-app-shell-main-surface="default"] .pointer-events-none[class*="--app-shell-content-fade"],#root .thread-scroll-container > .pointer-events-none:has(> [data-thread-scroll-footer="true"])';
-    return [...document.querySelectorAll(selectors)].filter(element=>{
-      const rect=element.getBoundingClientRect();return getComputedStyle(element).visibility==='visible'&&rect.width>0&&rect.height>0;
-    }).flatMap(element=>[null,'::before','::after'].map(pseudo=>{
-      const style=getComputedStyle(element,pseudo);return {background:style.backgroundColor,image:style.backgroundImage,shadow:style.boxShadow};
-    }));
-  })()`);
-  assert.ok(decorativeFades.every(fade=>fade.background==='rgba(0, 0, 0, 0)'&&fade.image==='none'&&fade.shadow==='none'), 'A decorative app-shell fade still hides the wallpaper');
-  result.checks.decorativeFadesTransparent = true;
+  result.coverage = applied.coverage;
+  for (const [role, observation] of Object.entries(result.coverage)) {
+    assert.notEqual(observation.status, 'fail', 'Obstructed app surface: ' + role);
+  }
   const changed = await renderer.evaluate(wallpaperExpression('update', { runId: owner, settings: { dim: .6 } }));
   assert.equal(changed.settings.dim, .6);
   result.checks.settingsChanged = true;
@@ -73,6 +59,9 @@ try {
   const restored = await renderer.evaluate(readinessExpression);
   assert.equal(restored.visibleControls, initial.visibleControls);
   result.checks.restored = true;
+  result.fixtureChecks = {};
+  result.fixtureCoverage = await exerciseSurfaces(renderer, owner, image, { checks: result.fixtureChecks });
+  result.checks.fixturePassed = true;
   assert.deepEqual(await fingerprintApp(app), before);
   result.checks.installedFilesUnchanged = true;
   result.passed = true;
@@ -81,6 +70,6 @@ finally {
   if (renderer) { await renderer.evaluate(wallpaperExpression('remove', { runId: owner })).catch(() => {});renderer.client.close(); }
   if (session) { await session.stop();result.checks.listenerClosed = await waitForDebugListenerClosed(session.port);if(!result.checks.listenerClosed)result.passed=false; }
   await saveJson(values.output, result);
-  console.log(JSON.stringify({ passed: result.passed, package: result.package, checks: result.checks, error: result.error }));
+  console.log(JSON.stringify({ passed: result.passed, package: result.package, checks: result.checks, coverage: result.coverage, fixtureCoverage: result.fixtureCoverage, error: result.error }));
 }
 if (!result.passed) process.exitCode = 1;

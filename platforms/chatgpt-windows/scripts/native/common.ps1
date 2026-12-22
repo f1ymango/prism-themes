@@ -72,3 +72,14 @@ function Stop-PrismWorker([string]$Root, $Installation) {
     } while ([DateTime]::UtcNow -lt $deadline)
     if ($alive) { throw 'Helpers did not stop gracefully; no app processes were terminated' }
 }
+
+function Enter-PrismMaintenance([string]$Root, [int]$WaitSeconds=150) {
+    $algorithm=[Security.Cryptography.SHA256]::Create()
+    try { $key=[BitConverter]::ToString($algorithm.ComputeHash([Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($Root).TrimEnd('\').ToLowerInvariant()))) }
+    finally { $algorithm.Dispose() }
+    $guard=[Threading.Mutex]::new($false,('Local\PrismMaintenance-'+$key))
+    try { $held=$guard.WaitOne([TimeSpan]::FromSeconds($WaitSeconds)) }
+    catch [Threading.AbandonedMutexException] { $held=$true }
+    if (!$held) { $guard.Dispose(); throw 'Another Prism maintenance operation is active' }
+    return $guard
+}
