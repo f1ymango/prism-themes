@@ -29,6 +29,7 @@ import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { writePNG } from './png.mjs'
 import { makeDefault } from './rules.mjs'
+import { paneColour } from './panes.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const STAGES = ['probe', 'keyframe', 'frames', 'loop', 'motion', 'layers', 'light', 'encode', 'theme']
@@ -280,11 +281,12 @@ const run = {
     const bgFile = `${st.id}${extname(st.input).toLowerCase()}`
     copyFileSync(st.input, join(st.dir, 'themes', bgFile))
     const name = st.options.name ?? st.id.replace(/(^|-)(\w)/g, (_, s, c) => (s ? ' ' : '') + c.toUpperCase())
+    const pane = paneColour(fin, 1280, 760)
     const theme = {
       schema: 2, id: st.id, name, tagline: 'Live wallpaper',
       palette: { light: { bg: hex(mix(light, [255, 255, 255], 0.7)), text: '#1c1c1e', accent: hex(accentL) }, dark: { bg: hex(mix(dark, [0, 0, 0], 0.55)), text: '#ececee', accent: hex(accentD) } },
       background: { file: bgFile, fit: 'cover', dim: 0.4 },
-      panels: 'glass',
+      panels: 'glass', panelColor: pane.color,
     }
     writeFileSync(join(st.dir, 'themes', `${st.id}.json`), JSON.stringify(theme, null, 2) + '\n')
     const loopS = st.stages.loop?.facts?.loopS ?? 8
@@ -305,7 +307,7 @@ come back: Claude Desktop pauses wallpapers for a while after an unclean stop, a
 /prism startlog shows what happened at start-up, if something looks wrong.
 `)
     const sw = c => `\`${c}\``
-    return { summary: [`Theme "${name}" (${st.id}): dark ${sw(theme.palette.dark.bg)} / accent ${sw(theme.palette.dark.accent)}, light ${sw(theme.palette.light.bg)} / accent ${sw(theme.palette.light.accent)}.`, `The wallpaper itself is copied as the theme's plain background (shown where the live keyframe cannot run). INSTALL.txt says how to install by hand.`] }
+    return { summary: [`Theme "${name}" (${st.id}): dark ${sw(theme.palette.dark.bg)} / accent ${sw(theme.palette.dark.accent)}, light ${sw(theme.palette.light.bg)} / accent ${sw(theme.palette.light.accent)}.`, `Side panels: ${sw(pane.color)}, from the picture's sides (white text on them has a contrast of at least ${(Math.floor(pane.contrast * 10) / 10).toFixed(1)}).`, `The wallpaper itself is copied as the theme's plain background (shown where the live keyframe cannot run). INSTALL.txt says how to install by hand.`] }
   },
 }
 
@@ -356,7 +358,7 @@ function install(st, force, asDefault) {
   }
   const copied = files.filter(([d, f]) => !lines.includes(`${d}/${f} was already there, unchanged`)).map(([d, f]) => `${d}/${f}`)
   const def = asDefault ? setDefault(home, st.id, stamp) : `The default theme was left as it is (--default off).`
-  return { summary: [copied.length ? `Copied into ${home}: ${copied.join(', ')}.` : `Nothing to copy: ${home} already has this theme.`, ...lines, def, `Now in Claude Desktop: type /prism reload, then /prism use ${st.id}. Windows needs Transparency effects and Animation effects on (Settings).`, ...(existsSync(join(st.dir, 'live', `${st.id}-hd.svg`)) ? ['For the HD picture, once: /prism set live.page hd (needs a fast GPU; /prism set live.page off if it shows dots or a flat colour).'] : [])] }
+  return { summary: [copied.length ? `Copied into ${home}: ${copied.join(', ')}.` : `Nothing to copy: ${home} already has this theme.`, ...lines, def, `Now in Claude Desktop: type /prism reload, then /prism use ${st.id}. Windows needs Transparency effects and Animation effects on (Settings).`, ...(existsSync(join(st.dir, 'live', `${st.id}-hd.svg`)) ? ['For the HD picture, once: /prism set live.page hd (needs a fast GPU; /prism set live.page off if it shows dots or a flat colour).'] : []), 'If you set panels.color yourself, /prism reset panels.color lets each theme use its own.'] }
 }
 /** the theme new sessions start with: rules.json, the old one kept beside it; a file that cannot be read is left alone */
 function setDefault(home, id, stamp) {
