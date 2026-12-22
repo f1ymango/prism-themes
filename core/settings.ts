@@ -37,6 +37,8 @@ export const SETTINGS: SettingDef[] = [
     help: 'seconds per picture in a slideshow (unset: the theme\'s own, or 60)' },
   { key: 'text.halo', spec: { type: 'number', min: 0, max: 20, unit: 'px' }, fallback: 8,
     help: 'glow around text over a background, for readability (0 turns it off)' },
+  { key: 'live.page', spec: { type: 'choice', choices: ['off', 'on', 'hd'] }, fallback: 'off',
+    help: 'live wallpapers read from a still page. hd: the 1920 x 1140 picture where a wallpaper has one (<id>-hd.svg), in a window of about 1200 x 750 or more; on: the usual picture, about 1100 x 700 or more. Both need Windows and a fast GPU' },
   { key: 'reactions', spec: { type: 'choice', choices: ['on', 'off'] }, fallback: 'on',
     help: 'composer glow while a tool runs, shake on errors, edge glow while waiting for you' },
 ]

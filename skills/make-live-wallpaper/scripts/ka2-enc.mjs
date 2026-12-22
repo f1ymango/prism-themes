@@ -16,6 +16,8 @@
 //              each 64x64 unit's preset (20 x 12 units, row by row, 3 bits each, 8 a word, high first)
 //   1216..1258 quantisers (luma 64 then chroma 64, raster order, a byte each, 3 a word, high byte first)
 //   1259..1385 symbol tables: byte offset of context c's table (12 bits, 2 a word, high first), c = 0..252
+//   (these places are the 1280 size's; with HD=1 there are 144 slices, so CDEF starts at 1168, the preview at 1240 and
+//   the quantisers at 1304, with the symbol tables 43 and the tables 170 after them)
 //   1386..     the tables: context c's are bytes off(c)..off(c+1)-1, the cumulative frequencies (of 256) of letters
 //              1..last (letter 0 starts at 0; letters past last are never coded), 3 bytes a word
 //   word 10..  the stream, MSB first
@@ -23,7 +25,7 @@
 // floor(R / 256), the letter is the largest s with r * cdf(s) <= V; V -= r * cdf(s), R = r * cdf(s + 1) (R itself for
 // the last letter) - r * cdf(s). k raw bits (k <= 23): r = floor(R / 2^k), q = min(floor(V / r), 2^k - 1); V -= q * r,
 // R = r (R - q * r for the top value).
-// Picture: 1280 x 760 padded to 768, YCoCg, chroma 640 x 384. Superblocks of 16 x 16 (luma 80 x 48, chroma 40 x 24);
+// Picture (HD=1: 1920 x 1140 padded to 1152, all counts below times 1.5): 1280 x 760 padded to 768, YCoCg, chroma 640 x 384. Superblocks of 16 x 16 (luma 80 x 48, chroma 40 x 24);
 // tiles of 20 x 4 (luma) and 10 x 2 (chroma) superblocks, which prediction never crosses. A slice is a superblock row.
 // Per superblock: partition letter (Y, Co; 0 one 16x16, 1 four 8x8 in z-order), then each block: mode letter (Y, Co;
 // Cg uses Co's), delta letter (Y directional modes), alpha letter (chroma mode 8 = CfL), DC class + low bits, n letter
@@ -37,6 +39,7 @@ import { deflateSync } from 'node:zlib'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { availableParallelism } from 'node:os'
 import { thumbWords } from './thumb.mjs'
+import { pageSvg } from './page.mjs'
 
 // Parallel: the search's trial encodes are split by tile row (64 luma rows with the chroma under them: prediction,
 // contexts and chroma-from-luma never cross one) over worker threads running this same file. Bit for bit the same
@@ -47,8 +50,15 @@ const ref = readFileSync(refPath)
 const pack = JSON.parse(readFileSync(packPath, 'utf8'))
 // motion v2 (mv2.mjs): its block fills words 16..1023, then takes words from the end of the stream
 const V2 = pack.v === 2
-const CW = 1280, CH = 768, PH = 760
-const CELLS = 128, MOMENTS = 110, WORDS = CELLS * MOMENTS, T0 = 1216, CT0 = 1259, NCTX = 252, CB0 = CT0 + Math.ceil((NCTX + 1) / 2)
+// HD=1: 1920 x 1140 (padded to 1152) in the double page (page.mjs), for hooks/live-hd.ts; else 1280 x 760
+const HD = process.env.HD === '1'
+const CW = HD ? 1920 : 1280, CH = HD ? 1152 : 768, PH = HD ? 1140 : 760
+// superblocks (luma SBW x SBH, chroma CSW x CSH), 8x8 blocks (BLW x BLH, CBW x CBH), the chroma planes, tile rows
+const SBW = CW / 16, SBH = CH / 16, CSW = CW / 32, CSH = CH / 32, BLW = CW / 8, BLH = CH / 8, CBW = CW / 16, CBH = CH / 16
+const HW = CW / 2, HH = CH / 2, TROWS = SBH / 4
+// slices: luma rows, then Co, then Cg; slOf: chroma plane p's row sy
+const SLICES = SBH + 2 * CSH, slOf = (p, sy) => SBH + (p - 1) * CSH + sy
+const CELLS = 128, MOMENTS = HD ? 219 : 110, WORDS = CELLS * MOMENTS, CDEF0 = 1024 + SLICES, T0 = HD ? 1304 : 1216, CT0 = T0 + 43, NCTX = 252, CB0 = CT0 + Math.ceil((NCTX + 1) / 2)
 const TILE = [[40, 8], [20, 4]] // luma, chroma (blocks)
 const CFL = process.env.CFL !== '0'
 // chroma-from-luma: alpha = A8[letter] / 8; the prediction is DC + floor((a * AC + 16) / 32), AC = 2x2 luma sum - its block mean
@@ -57,8 +67,8 @@ const CFL_AC = new Int32Array(64); let CFL_A = 0, LUMA = null
 function cflAC(bx, by) {
   let sum = 0
   for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
-    const i = (by * 16 + 2 * y) * 1280 + bx * 16 + 2 * x
-    const v = LUMA[i] + LUMA[i + 1] + LUMA[i + 1280] + LUMA[i + 1281]
+    const i = (by * 16 + 2 * y) * CW + bx * 16 + 2 * x
+    const v = LUMA[i] + LUMA[i + 1] + LUMA[i + CW] + LUMA[i + CW + 1]
     CFL_AC[y * 8 + x] = v; sum += v
   }
   const m = Math.floor((sum + 32) / 64)
@@ -110,10 +120,13 @@ let S4096 = 0
 // fewer entries a block (SCAP; lambda alone does not always cut entries: letters the tables have not seen are priced at
 // 12 bits, so with full blocks a zeroed coefficient can look dearer). CUR_SY: the slice row being coded.
 // env ITEM_LIMIT (analysis only): fit to another limit to measure what the buffer costs; such an Svg is not written.
-const ITEM_BUFFER = 2048, ITEM_LIMIT = +(process.env.ITEM_LIMIT ?? ITEM_BUFFER), LSL_MAX = 8
-const LSL = new Float64Array(96).fill(1), SCAP = new Int32Array(96).fill(255)
+// The decoder keeps one step a letter, and has room for STEP_BUFFER of them a slice (its buffer P); the last step is
+// one past the last letter.
+const ITEM_BUFFER = HD ? 4096 : 2048, ITEM_LIMIT = +(process.env.ITEM_LIMIT ?? ITEM_BUFFER), LSL_MAX = 8
+const STEP_BUFFER = HD ? 8192 : 4096, STEP_LIMIT = process.env.ITEM_LIMIT ? Infinity : STEP_BUFFER - 1
+const LSL = new Float64Array(SLICES).fill(1), SCAP = new Int32Array(SLICES).fill(255)
 let CUR_SY = 0
-const capOf = p => (p === 0 ? SCAP[CUR_SY] : p > 2 ? Math.min(SCAP[48 + CUR_SY], SCAP[72 + CUR_SY]) : SCAP[24 + 24 * p + CUR_SY])
+const capOf = p => (p === 0 ? SCAP[CUR_SY] : p > 2 ? Math.min(SCAP[slOf(1, CUR_SY)], SCAP[slOf(2, CUR_SY)]) : SCAP[slOf(p, CUR_SY)])
 const CT8 = Array.from({ length: 9 }, (_, m) => Math.round(2048 * Math.cos((m * Math.PI) / 16)))
 const CT16 = Array.from({ length: 17 }, (_, m) => Math.round(((4096 * Math.SQRT1_2) / 2) * Math.cos((m * Math.PI) / 32)))
 function basis(N, x, u) {
@@ -236,8 +249,8 @@ const CFL_AC16 = new Int32Array(256)
 function cflAC16(sx, sy) {
   let sum = 0
   for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-    const i = (sy * 32 + 2 * y) * 1280 + sx * 32 + 2 * x
-    const v = LUMA[i] + LUMA[i + 1] + LUMA[i + 1280] + LUMA[i + 1281]
+    const i = (sy * 32 + 2 * y) * CW + sx * 32 + 2 * x
+    const v = LUMA[i] + LUMA[i + 1] + LUMA[i + CW] + LUMA[i + CW + 1]
     CFL_AC16[y * 16 + x] = v; sum += v
   }
   const m = Math.floor((sum + 128) / 256)
@@ -377,11 +390,11 @@ function blockSymbols16(b, prevN, letter, raw, p = 0, withMode = true) {
 /** every symbol of the picture in stream order; slice() before each slice (luma: a superblock row; chroma: a block row) */
 function eachSymbol(enc, letter, raw, slice = () => {}) {
   const sbs = enc.y.sbs
-  for (let sy = 0; sy < 48; sy++) {
+  for (let sy = 0; sy < SBH; sy++) {
     slice(); let prevN = 0
-    for (let sx = 0; sx < 80; sx++) {
-      const sb = sbs[sy * 80 + sx]
-      if (PART) letter(cPart(sx % 20 > 0 ? sbs[sy * 80 + sx - 1].part : 0), sb.part)
+    for (let sx = 0; sx < SBW; sx++) {
+      const sb = sbs[sy * SBW + sx]
+      if (PART) letter(cPart(sx % 20 > 0 ? sbs[sy * SBW + sx - 1].part : 0), sb.part)
       if (sb.part === 0) prevN = blockSymbols16(sb.b, prevN, letter, raw)
       else for (const b of sb.subs) prevN = blockSymbols(b, 0, prevN, true, letter, raw)
     }
@@ -389,11 +402,11 @@ function eachSymbol(enc, letter, raw, slice = () => {}) {
   const csb = enc.c.sbs
   for (const p of [1, 2]) {
     const g = p - 1
-    for (let sy = 0; sy < 24; sy++) {
+    for (let sy = 0; sy < CSH; sy++) {
       slice(); let prevN = 0
-      for (let sx = 0; sx < 40; sx++) {
-        const sb = csb[sy * 40 + sx]
-        if (PARTC && p === 1) letter(cPart(sx % 10 > 0 ? csb[sy * 40 + sx - 1].part : 0) + OC, sb.part)
+      for (let sx = 0; sx < CSW; sx++) {
+        const sb = csb[sy * CSW + sx]
+        if (PARTC && p === 1) letter(cPart(sx % 10 > 0 ? csb[sy * CSW + sx - 1].part : 0) + OC, sb.part)
         if (sb.part === 0) prevN = blockSymbols16(sb.b16[g], prevN, letter, raw, p, p === 1)
         else for (const pair of sb.subs) prevN = blockSymbols(pair[g], p, prevN, p === 1, letter, raw)
       }
@@ -402,44 +415,85 @@ function eachSymbol(enc, letter, raw, slice = () => {}) {
 }
 /** items (a header per block + its entries) per slice, as the decoder counts them into its 2048-wide buffer */
 function itemsOf(enc) {
-  const it = new Int32Array(96), nb = new Int32Array(96), ns = Array.from({ length: 96 }, () => []), no = () => {}, ysb = enc.y.sbs, csb = enc.c.sbs
+  const it = new Int32Array(SLICES), nb = new Int32Array(SLICES), ns = Array.from({ length: SLICES }, () => []), ysb = enc.y.sbs, csb = enc.c.sbs
   const add = (k, n) => { it[k] += 1 + n; nb[k]++; ns[k].push(n) }
-  for (let sy = 0; sy < 48; sy++) {
+  // letters: a decoder step each (raw bits come with their letter)
+  const steps = new Int32Array(SLICES); let cur = -1
+  eachSymbol(enc, () => steps[cur]++, () => {}, () => cur++)
+  const no = () => {}
+  for (let sy = 0; sy < SBH; sy++) {
     let pn = 0
-    for (let sx = 0; sx < 80; sx++) {
-      const sb = ysb[sy * 80 + sx]
+    for (let sx = 0; sx < SBW; sx++) {
+      const sb = ysb[sy * SBW + sx]
       if (sb.part === 0) { pn = blockSymbols16(sb.b, pn, no, no); add(sy, pn) }
       else for (const b of sb.subs) { pn = blockSymbols(b, 0, pn, true, no, no); add(sy, pn) }
     }
   }
-  for (const p of [1, 2]) for (let sy = 0; sy < 24; sy++) {
-    const g = p - 1, k = 24 + 24 * p + sy; let pn = 0
-    for (let sx = 0; sx < 40; sx++) {
-      const sb = csb[sy * 40 + sx]
+  for (const p of [1, 2]) for (let sy = 0; sy < CSH; sy++) {
+    const g = p - 1, k = slOf(p, sy); let pn = 0
+    for (let sx = 0; sx < CSW; sx++) {
+      const sb = csb[sy * CSW + sx]
       if (sb.part === 0) { pn = blockSymbols16(sb.b16[g], pn, no, no, p, p === 1); add(k, pn) }
       else for (const pair of sb.subs) { pn = blockSymbols(pair[g], p, pn, p === 1, no, no); add(k, pn) }
     }
   }
-  return { it, nb, ns }
+  return { it, nb, ns, steps }
 }
 /** when a slice is over the item limit: every slice within 3% of it (the tables are rebuilt after each encode, which
  * moves every slice's count a little) aims 8% under it, first by a higher RD factor (up to LSL_MAX), then by the
  * largest entry cap a block that brings its present blocks to that aim; true if any slice was over */
 function fitItems(enc) {
-  const { it, nb, ns } = itemsOf(enc), over = [], goal = 0.92 * ITEM_LIMIT
-  if (Math.max(...it) <= ITEM_LIMIT) return false
+  const { it, nb, ns, steps } = itemsOf(enc), over = [], goal = 0.92 * ITEM_LIMIT, goalS = 0.92 * STEP_LIMIT
+  // how full a slice is: 1 = at its limit
+  const full = Array.from(it, (n, i) => Math.max(n / ITEM_LIMIT, steps[i] / STEP_LIMIT))
+  if (Math.max(...full) <= 1) return false
   it.forEach((n, i) => {
-    if (n <= 0.97 * ITEM_LIMIT) return
-    if (LSL[i] < LSL_MAX) LSL[i] = Math.min(LSL_MAX, LSL[i] * (n / goal) ** 3)
+    if (full[i] <= 0.97) return
+    if (LSL[i] < LSL_MAX) LSL[i] = Math.min(LSL_MAX, LSL[i] * Math.max(n / goal, steps[i] / goalS) ** 3)
     else {
       let cap = Math.min(SCAP[i], Math.max(...ns[i])) - 1
-      while (cap > 0 && nb[i] + ns[i].reduce((a, v) => a + Math.min(v, cap), 0) > goal) cap--
+      const kept = c => ns[i].reduce((a, v) => a + Math.min(v, c), 0), all = kept(Infinity) // an entry is one item, two steps
+      while (cap > 0 && (nb[i] + kept(cap) > goal || steps[i] - 2 * (all - kept(cap)) > goalS)) cap--
       SCAP[i] = cap
     }
-    over.push(`${i}:${n}${SCAP[i] < 255 ? ` cap ${SCAP[i]}` : ''}`)
+    over.push(`${i}:${n}/${steps[i]}${SCAP[i] < 255 ? ` cap ${SCAP[i]}` : ''}`)
   })
-  console.log(`items over ${ITEM_LIMIT} (or near it) in slice:count ${over.join(' ')}; their RD factor raised`)
+  console.log(`over ${ITEM_LIMIT} items or ${STEP_LIMIT} steps (or near it) in slice:items/steps ${over.join(' ')}; their RD factor raised`)
   return true
+}
+/** steps each Cg slice takes in the decoder (live-key.ts, D): its letters, and the steps it spends finding each block's
+ * header in Co's row (two of Co's steps a step, no further than Co had come two frames before; 32 steps a frame) */
+function cgSteps(enc) {
+  const heads = Array.from({ length: CSH }, () => []), lens = Array.from({ length: CSH }, () => []), ends = [], sbs = enc.c.sbs
+  for (let sy = 0; sy < CSH; sy++) {
+    let at = 0, pn = 0, pg = 0
+    for (let sx = 0; sx < CSW; sx++) {
+      const sb = sbs[sy * CSW + sx], blocks = sb.part === 0 ? [sb.b16] : sb.subs
+      if (PARTC) at++
+      for (const pair of blocks) {
+        const sym = sb.part === 0 ? blockSymbols16 : null, count = (g, prev) => {
+          let k = 0; const letter = () => k++, raw = () => {}
+          const n = sym ? sym(pair[g], prev, letter, raw, g + 1, g === 0) : blockSymbols(pair[g], g + 1, prev, g === 0, letter, raw)
+          return [k, n]
+        }
+        const [a, n] = count(0, pn), [b, m] = count(1, pg)
+        heads[sy].push(at + a - 2 * n - 1); at += a; lens[sy].push(b); pn = n; pg = m
+      }
+    }
+    ends.push(at)
+  }
+  return heads.map((h, sy) => {
+    let t = 0, cp = 0
+    h.forEach((head, i) => {
+      for (;; t++) {
+        const seen = Math.min(ends[sy] + 32, Math.max(0, Math.floor(t / 32) - 2) * 32)
+        if (Math.floor(head / 2) === cp && head < seen) break
+        if (2 * cp + 1 < seen) cp++
+      }
+      t += lens[sy][i]
+    })
+    return t
+  })
 }
 /** tables from the letters an encoding uses: per context the cumulative frequencies (of 256) of letters 1..last */
 function buildTables(enc) {
@@ -571,7 +625,7 @@ function searchModes(trial) {
   return [bM, bD]
 }
 function code8(rec, modes, st, lam, bx, by, prevN, noTR) {
-  const w = CW, mpm = bx % 40 > 0 ? modes[by * 160 + bx - 1] : 0, c = neighbours(rec, w, bx, by, 40, 8, noTR)
+  const w = CW, mpm = bx % 40 > 0 ? modes[by * BLW + bx - 1] : 0, c = neighbours(rec, w, bx, by, 40, 8, noTR)
   for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) src[y * 8 + x] = Y[(by * 8 + y) * w + bx * 8 + x]
   const trial = (m, dl) => {
     CUR_D = dl
@@ -586,26 +640,26 @@ function code8(rec, modes, st, lam, bx, by, prevN, noTR) {
   const lv = new Int32Array(64), bits = modeBits(0, bM, bD, mpm) + codeBlock(st, lam, lv, 0, prevN)
   let d = 0; for (let i = 0; i < 64; i++) d += (src[i] - rs[i]) ** 2
   for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) rec[(by * 8 + y) * w + bx * 8 + x] = rs[y * 8 + x]
-  modes[by * 160 + bx] = bM
+  modes[by * BLW + bx] = bM
   let n = 0; for (let k = 1; k < 64; k++) if (lv[k]) n++
   return { mode: bM, mpm, lv, bits, d, n, delta: bD }
 }
 const SUBS = [[0, 0, false], [1, 0, false], [0, 1, false], [1, 1, true]] // z-order; the last has no above-right
 /** luma by superblock: one 16x16 or four 8x8, by RD */
 /** tile rows ty0..ty1-1 (4 superblock rows each); bl = each superblock's bits, in order */
-function codeLuma(s, ty0 = 0, ty1 = 12) {
-  const w = CW, rec = new Int32Array(w * CH), modes = new Int8Array(160 * 96), sbs = [], bl = []
+function codeLuma(s, ty0 = 0, ty1 = TROWS) {
+  const w = CW, rec = new Int32Array(w * CH), modes = new Int8Array(BLW * BLH), sbs = [], bl = []
   const st = ZZ.map(z => TL[z] * s), Q16 = q16of(TL), st16 = ZZ16.map(z => Q16[z] * s), lam0 = RDO_L * (16 * s) ** 2
   const keep = new Int32Array(256)
   let bits = 0, prevN = 0, n16 = 0
-  for (let sy = ty0 * 4; sy < ty1 * 4; sy++) for (let sx = 0; sx < 80; sx++) {
+  for (let sy = ty0 * 4; sy < ty1 * 4; sy++) for (let sx = 0; sx < SBW; sx++) {
     CUR_SY = sy
     if (sx === 0) prevN = 0
     const lam = (lam0 * LSL[sy]) / roiWeight((sx + 0.5) * 16, (sy + 0.5) * 16)
     const pctx = cPart(sx % 20 > 0 ? sbs[sbs.length - 1].part : 0)
     let J16 = Infinity, b16
     if (PART) {
-      const mpm = sx % 20 > 0 ? modes[2 * sy * 160 + 2 * sx - 1] : 0, c = neighbours16(rec, w, sx, sy)
+      const mpm = sx % 20 > 0 ? modes[2 * sy * BLW + 2 * sx - 1] : 0, c = neighbours16(rec, w, sx, sy)
       for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) src16[y * 16 + x] = Y[(sy * 16 + y) * w + sx * 16 + x]
       const [bM, bD] = searchModes((m, dl) => {
         CUR_D = dl
@@ -630,7 +684,7 @@ function codeLuma(s, ty0 = 0, ty1 = 12) {
     })
     if (J16 < d8 + lam * b8) {
       for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) rec[(sy * 16 + y) * w + sx * 16 + x] = keep[y * 16 + x]
-      for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) modes[(2 * sy + j) * 160 + 2 * sx + i] = b16.b.mode
+      for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) modes[(2 * sy + j) * BLW + 2 * sx + i] = b16.b.mode
       sbs.push({ part: 0, b: b16.b }); bits += b16.bits; bl.push(b16.bits); prevN = b16.n; n16++
     } else {
       sbs.push({ part: 1, subs }); bits += b8; bl.push(b8); prevN = pn
@@ -641,7 +695,7 @@ function codeLuma(s, ty0 = 0, ty1 = 12) {
 const PARTC = process.env.PARTC !== '0'
 /** one chroma 8x8 pair (Co, Cg share the mode) at (bx, by), mode search as codeGroup; writes recs and modes */
 function codeC8(recs, modes, st, lam, bx, by, prevN, noTR) {
-  const w = 640, group = [CoH, CgH], mpm = bx % 20 > 0 ? modes[by * 80 + bx - 1] : 0
+  const w = HW, group = [CoH, CgH], mpm = bx % 20 > 0 ? modes[by * CBW + bx - 1] : 0
   const acE = CFL ? cflAC(bx, by) : 0
   let bestJ = Infinity, bestM = 0, bestA = [0, 0]
   for (let m = 0; m < (CFL ? 9 : 8); m++) {
@@ -684,25 +738,25 @@ function codeC8(recs, modes, st, lam, bx, by, prevN, noTR) {
     let n = 0; for (let k = 1; k < 64; k++) if (lv[k]) n++
     ns.push(n)
   }
-  modes[by * 80 + bx] = bestM
+  modes[by * CBW + bx] = bestM
   return { blocks, bits, dW, ns }
 }
 /** chroma by superblock (40 x 24, tile 10 x 2): one 16x16 pair or four 8x8 pairs, by RD */
-function codeChroma(s, ty0 = 0, ty1 = 12) {
+function codeChroma(s, ty0 = 0, ty1 = TROWS) {
   CUR_D = 0
-  const w = 640, recs = [new Int32Array(w * 384), new Int32Array(w * 384)], modes = new Int8Array(80 * 48), sbs = [], bl = [], group = [CoH, CgH]
+  const w = HW, recs = [new Int32Array(w * HH), new Int32Array(w * HH)], modes = new Int8Array(CBW * CBH), sbs = [], bl = [], group = [CoH, CgH]
   const st = ZZ.map(z => TC[z] * s), Q16 = q16of(TC), st16 = ZZ16.map(z => Q16[z] * s), lam0 = RDO_L * (16 * s) ** 2
   const keep = [new Int32Array(256), new Int32Array(256)]
   let bits = 0, n16 = 0
   const prevN = [0, 0]
-  for (let sy = ty0 * 2; sy < ty1 * 2; sy++) for (let sx = 0; sx < 40; sx++) {
+  for (let sy = ty0 * 2; sy < ty1 * 2; sy++) for (let sx = 0; sx < CSW; sx++) {
     CUR_SY = sy
     if (sx === 0) prevN.fill(0)
-    const lsl = Math.max(LSL[48 + sy], LSL[72 + sy]), lam = (lam0 * lsl) / roiWeight((sx + 0.5) * 32, (sy + 0.5) * 32)
+    const lsl = Math.max(LSL[slOf(1, sy)], LSL[slOf(2, sy)]), lam = (lam0 * lsl) / roiWeight((sx + 0.5) * 32, (sy + 0.5) * 32)
     const pctx = cPart(sx % 10 > 0 ? sbs[sbs.length - 1].part : 0) + OC
     let J16 = Infinity, r16
     if (PARTC) {
-      const mpm = sx % 10 > 0 ? modes[2 * sy * 80 + 2 * sx - 1] : 0
+      const mpm = sx % 10 > 0 ? modes[2 * sy * CBW + 2 * sx - 1] : 0
       const acE = CFL ? cflAC16(sx, sy) : 0
       let bestJ = Infinity, bestM = 0, bestA = [0, 0]
       for (let m = 0; m < (CFL ? 9 : 8); m++) {
@@ -754,7 +808,7 @@ function codeChroma(s, ty0 = 0, ty1 = 12) {
     function code8C(i, j, noTR) { return codeC8(recs, modes, st, (lam0 * lsl) / roiWeight((2 * sx + i + 0.5) * 16, (2 * sy + j + 0.5) * 16), 2 * sx + i, 2 * sy + j, pn, noTR) }
     if (J16 < d8 + lam * b8) {
       for (let g = 0; g < 2; g++) for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) recs[g][(sy * 16 + y) * w + sx * 16 + x] = keep[g][y * 16 + x]
-      for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) modes[(2 * sy + j) * 80 + 2 * sx + i] = r16.blocks[0].mode
+      for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) modes[(2 * sy + j) * CBW + 2 * sx + i] = r16.blocks[0].mode
       sbs.push({ part: 0, b16: r16.blocks }); bits += r16.bits; bl.push(r16.bits); prevN[0] = r16.ns[0]; prevN[1] = r16.ns[1]; n16++
     } else {
       sbs.push({ part: 1, subs }); bits += b8; bl.push(b8); prevN[0] = pn[0]; prevN[1] = pn[1]
@@ -782,14 +836,14 @@ if (!isMainThread) {
     const { y, c } = encodeRows(s, ty0, ty1)
     const rows = (a, w, r0, r1) => a.slice(r0 * w, r1 * w)
     parentPort.postMessage({
-      y: { bl: y.bl, sbs: y.sbs, n16: y.n16, rec: rows(y.rec, 1280, ty0 * 64, ty1 * 64) },
-      c: { bl: c.bl, sbs: c.sbs, n16: c.n16, recs: c.recs.map(r => rows(r, 640, ty0 * 32, ty1 * 32)) },
+      y: { bl: y.bl, sbs: y.sbs, n16: y.n16, rec: rows(y.rec, CW, ty0 * 64, ty1 * 64) },
+      c: { bl: c.bl, sbs: c.sbs, n16: c.n16, recs: c.recs.map(r => rows(r, HW, ty0 * 32, ty1 * 32)) },
     })
   })
   await new Promise(() => {}) // serve until the main thread ends us
 }
-const NW = Math.max(1, Math.min(12, +(process.env.WORKERS ?? availableParallelism() - 1)))
-const RANGES = Array.from({ length: NW }, (_, i) => [Math.round((i * 12) / NW), Math.round(((i + 1) * 12) / NW)])
+const NW = Math.max(1, Math.min(TROWS, +(process.env.WORKERS ?? availableParallelism() - 1)))
+const RANGES = Array.from({ length: NW }, (_, i) => [Math.round((i * TROWS) / NW), Math.round(((i + 1) * TROWS) / NW)])
 const pool = NW > 1 ? RANGES.map(() => new Worker(new URL(import.meta.url), { workerData: { argv: process.argv } })) : []
 const ask = (wk, msg) => new Promise((ok, no) => {
   const done = m => { wk.off('error', no); ok(m) }
@@ -797,17 +851,17 @@ const ask = (wk, msg) => new Promise((ok, no) => {
   wk.postMessage(msg)
 })
 async function encode(s) {
-  if (!pool.length) { const { y, c } = encodeRows(s, 0, 12); return { bits: y.bits + c.bits, y, c } }
+  if (!pool.length) { const { y, c } = encodeRows(s, 0, TROWS); return { bits: y.bits + c.bits, y, c } }
   const parts = await Promise.all(pool.map((wk, i) => ask(wk, { s, cost: COST, lsl: LSL, scap: SCAP, ty0: RANGES[i][0], ty1: RANGES[i][1] })))
   S4096 = Math.round(s * 4096)
   // stitch, adding the bits in the one-thread order so the sums match to the last bit
   const y = { bits: 0, rec: new Int32Array(CW * CH), sbs: [], n16: 0 }
-  const c = { bits: 0, recs: [new Int32Array(640 * 384), new Int32Array(640 * 384)], sbs: [], n16: 0 }
+  const c = { bits: 0, recs: [new Int32Array(HW * HH), new Int32Array(HW * HH)], sbs: [], n16: 0 }
   parts.forEach((p, i) => {
     for (const b of p.y.bl) y.bits += b
-    y.rec.set(p.y.rec, RANGES[i][0] * 64 * 1280); y.sbs.push(...p.y.sbs); y.n16 += p.y.n16
+    y.rec.set(p.y.rec, RANGES[i][0] * 64 * CW); y.sbs.push(...p.y.sbs); y.n16 += p.y.n16
     for (const b of p.c.bl) c.bits += b
-    p.c.recs.forEach((r, g) => c.recs[g].set(r, RANGES[i][0] * 32 * 640)); c.sbs.push(...p.c.sbs); c.n16 += p.c.n16
+    p.c.recs.forEach((r, g) => c.recs[g].set(r, RANGES[i][0] * 32 * HW)); c.sbs.push(...p.c.sbs); c.n16 += p.c.n16
   })
   LUMA = y.rec
   return { bits: y.bits + c.bits, y, c }
@@ -866,7 +920,7 @@ for (;;) {
   s = Math.ceil(s * 1.004 * 4096) / 4096; enc = await encode(s); tab = buildTables(enc)
 }
 for (const wk of pool) wk.terminate() // the search is over
-if (starts.length !== 96) throw new Error(`${starts.length} slices`)
+if (starts.length !== SLICES) throw new Error(`${starts.length} slices`)
 
 const words = new Array(WORDS).fill(0)
 words[0] = 0x50524c
@@ -955,8 +1009,8 @@ function decodePlane(sl0, w, h, q0, tw, th, p, modesFrom) { // -> { rec, modes }
   }
   return { rec, modes }
 }
-const ITEMS = new Int32Array(96); let MAXLEV = 0
-const LINFO = new Int16Array(160 * 96), CINFO = new Int16Array(80 * 48)
+const ITEMS = new Int32Array(SLICES); let MAXLEV = 0
+const LINFO = new Int16Array(BLW * BLH), CINFO = new Int16Array(CBW * CBH)
 /** the entries of a block: dql[zz[k]] = level x quantiser x S; returns n */
 function readEntries(d, lv, prevN, ctxN, ctxRun, ctxLev, kMax) {
   let n = d.letter(ctxN(prevN)); if (ESC && n === 15) n += d.raw(kMax > 63 ? 8 : 6)
@@ -971,15 +1025,15 @@ function readEntries(d, lv, prevN, ctxN, ctxRun, ctxLev, kMax) {
 }
 const unsem = dv => (dv % 2 ? (dv + 1) / 2 : -dv / 2)
 function decodeLuma() {
-  const w = CW, rec = new Int32Array(w * CH), modes = new Int8Array(160 * 96), parts = new Int8Array(80 * 48)
+  const w = CW, rec = new Int32Array(w * CH), modes = new Int8Array(BLW * BLH), parts = new Int8Array(SBW * SBH)
   const Q16d = q16of(tq.slice(0, 64)), o = new Float64Array(256)
-  for (let sy = 0; sy < 48; sy++) {
+  for (let sy = 0; sy < SBH; sy++) {
     const d = rangeDecoder(at(1024 + sy)); let prevN = 0
-    for (let sx = 0; sx < 80; sx++) {
-      const part = PART ? d.letter(cPart(sx % 20 > 0 ? parts[sy * 80 + sx - 1] : 0)) : 1
-      parts[sy * 80 + sx] = part
+    for (let sx = 0; sx < SBW; sx++) {
+      const part = PART ? d.letter(cPart(sx % 20 > 0 ? parts[sy * SBW + sx - 1] : 0)) : 1
+      parts[sy * SBW + sx] = part
       if (part === 0) {
-        const mpm = sx % 20 > 0 ? modes[2 * sy * 160 + 2 * sx - 1] : 0, l = d.letter(CM16), m = lumaMode(l, mpm)
+        const mpm = sx % 20 > 0 ? modes[2 * sy * BLW + 2 * sx - 1] : 0, l = d.letter(CM16), m = lumaMode(l, mpm)
         CUR_D = DELTA && isDir(m) ? d.letter(CDELTA) - 2 : 0
         const lv = new Int32Array(256), dcC = d.letter(CDC16)
         lv[0] = unsem(BASE[dcC] + d.raw(EXT[dcC]))
@@ -988,12 +1042,12 @@ function decodeLuma() {
         for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) pr16[y * 16 + x] = predict16(m, c, x, y)
         recon(lv, ZZ16, Q16d, 16, pr16, rs16)
         for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) rec[(sy * 16 + y) * w + sx * 16 + x] = rs16[y * 16 + x]
-        for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) { modes[(2 * sy + j) * 160 + 2 * sx + i] = m; LINFO[(2 * sy + j) * 160 + 2 * sx + i] = m + 17 * (CUR_D + 2) }
+        for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) { modes[(2 * sy + j) * BLW + 2 * sx + i] = m; LINFO[(2 * sy + j) * BLW + 2 * sx + i] = m + 17 * (CUR_D + 2) }
       } else for (const [i, j, noTR] of SUBS) {
         const bx = 2 * sx + i, by = 2 * sy + j
-        const mpm = bx % 40 > 0 ? modes[by * 160 + bx - 1] : 0, l = d.letter(0), m = lumaMode(l, mpm)
+        const mpm = bx % 40 > 0 ? modes[by * BLW + bx - 1] : 0, l = d.letter(0), m = lumaMode(l, mpm)
         CUR_D = DELTA && isDir(m) ? d.letter(CDELTA) - 2 : 0
-        modes[by * 160 + bx] = m; LINFO[by * 160 + bx] = m + 17 * (CUR_D + 2) + 289
+        modes[by * BLW + bx] = m; LINFO[by * BLW + bx] = m + 17 * (CUR_D + 2) + 289
         const lv = new Int32Array(64), dcC = d.letter(2)
         lv[0] = unsem(BASE[dcC] + d.raw(EXT[dcC]))
         prevN = readEntries(d, lv, prevN, pn => cN(0, pn), (la, r) => cRun(0, la, r), (k, r) => cLev(0, k, r), 63); ITEMS[sy] += 1 + prevN; MAXLEV = Math.max(MAXLEV, Math.abs(lv[0]))
@@ -1010,24 +1064,24 @@ const dY = decodeLuma()
 LUMA = dY.rec
 function decodeChroma() {
   CUR_D = 0
-  const w = 640, recs = [new Int32Array(w * 384), new Int32Array(w * 384)], modes = new Int8Array(80 * 48), parts = new Int8Array(40 * 24)
+  const w = HW, recs = [new Int32Array(w * HH), new Int32Array(w * HH)], modes = new Int8Array(CBW * CBH), parts = new Int8Array(CSW * CSH)
   const tqc = tq.slice(64), Q16d = q16of(tqc), o = new Float64Array(256)
   for (const p of [1, 2]) {
     const rec = recs[p - 1]
-    for (let sy = 0; sy < 24; sy++) {
-      const d = rangeDecoder(at(1024 + 48 + (p - 1) * 24 + sy)); let prevN = 0
-      for (let sx = 0; sx < 40; sx++) {
-        if (p === 1) parts[sy * 40 + sx] = PARTC ? d.letter(cPart(sx % 10 > 0 ? parts[sy * 40 + sx - 1] : 0) + OC) : 1
-        if (parts[sy * 40 + sx] === 0) {
+    for (let sy = 0; sy < CSH; sy++) {
+      const d = rangeDecoder(at(1024 + slOf(p, sy))); let prevN = 0
+      for (let sx = 0; sx < CSW; sx++) {
+        if (p === 1) parts[sy * CSW + sx] = PARTC ? d.letter(cPart(sx % 10 > 0 ? parts[sy * CSW + sx - 1] : 0) + OC) : 1
+        if (parts[sy * CSW + sx] === 0) {
           if (p === 1) {
-            const mpm = sx % 10 > 0 ? modes[2 * sy * 80 + 2 * sx - 1] : 0, l = d.letter(CM16 + OC), m = l === 0 ? mpm : l - 1 < mpm ? l - 1 : l
-            for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) modes[(2 * sy + j) * 80 + 2 * sx + i] = m
+            const mpm = sx % 10 > 0 ? modes[2 * sy * CBW + 2 * sx - 1] : 0, l = d.letter(CM16 + OC), m = l === 0 ? mpm : l - 1 < mpm ? l - 1 : l
+            for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) modes[(2 * sy + j) * CBW + 2 * sx + i] = m
           }
-          const m = modes[2 * sy * 80 + 2 * sx]
+          const m = modes[2 * sy * CBW + 2 * sx]
           if (m === 8) { CFL_A = A8[d.letter(142 + p)]; cflAC16(sx, sy) }
           const lv = new Int32Array(256), dcC = d.letter(CDC16 + OC)
           lv[0] = unsem(BASE[dcC] + d.raw(EXT[dcC]))
-          prevN = readEntries(d, lv, prevN, pn => cN16(pn) + OC, (la, r) => cRun16(la, r) + OC, (k, r) => cLev16(k, r) + OC, 255); ITEMS[24 + 24 * p + sy] += 1 + prevN; MAXLEV = Math.max(MAXLEV, Math.abs(lv[0]))
+          prevN = readEntries(d, lv, prevN, pn => cN16(pn) + OC, (la, r) => cRun16(la, r) + OC, (k, r) => cLev16(k, r) + OC, 255); ITEMS[slOf(p, sy)] += 1 + prevN; MAXLEV = Math.max(MAXLEV, Math.abs(lv[0]))
           const c = neighbours16(rec, w, sx, sy, 10, 2)
           for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) pr16[y * 16 + x] = predict16(m, c, x, y)
           recon(lv, ZZ16, Q16d, 16, pr16, rs16)
@@ -1035,13 +1089,13 @@ function decodeChroma() {
         } else for (const [i, j, noTR] of SUBS) {
           const bx = 2 * sx + i, by = 2 * sy + j
           if (p === 1) {
-            const mpm = bx % 20 > 0 ? modes[by * 80 + bx - 1] : 0, l = d.letter(1)
-            modes[by * 80 + bx] = l === 0 ? mpm : l - 1 < mpm ? l - 1 : l
+            const mpm = bx % 20 > 0 ? modes[by * CBW + bx - 1] : 0, l = d.letter(1)
+            modes[by * CBW + bx] = l === 0 ? mpm : l - 1 < mpm ? l - 1 : l
           }
-          const m = modes[by * 80 + bx], dA = m === 8 ? A8[d.letter(142 + p)] : 0
+          const m = modes[by * CBW + bx], dA = m === 8 ? A8[d.letter(142 + p)] : 0
           const lv = new Int32Array(64), dcC = d.letter(2 + p)
           lv[0] = unsem(BASE[dcC] + d.raw(EXT[dcC]))
-          prevN = readEntries(d, lv, prevN, pn => cN(p, pn), (la, r) => cRun(p, la, r), (k, r) => cLev(p, k, r), 63); ITEMS[24 + 24 * p + sy] += 1 + prevN; MAXLEV = Math.max(MAXLEV, Math.abs(lv[0]))
+          prevN = readEntries(d, lv, prevN, pn => cN(p, pn), (la, r) => cRun(p, la, r), (k, r) => cLev(p, k, r), 63); ITEMS[slOf(p, sy)] += 1 + prevN; MAXLEV = Math.max(MAXLEV, Math.abs(lv[0]))
           const c = neighbours(rec, w, bx, by, 20, 4, noTR)
           if (m === 8) { cflAC(bx, by); CFL_A = dA }
           for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) pr[y * 8 + x] = predictAt(m, c, x, y)
@@ -1051,15 +1105,15 @@ function decodeChroma() {
       }
     }
   }
-  dCoModes = [...modes].map((m, i) => m + 289 * parts[Math.floor(i / 160) * 40 + Math.floor((i % 80) / 2)])
+  dCoModes = [...modes].map((m, i) => m + 289 * parts[Math.floor(i / BLW) * CSW + Math.floor((i % CBW) / 2)])
   return recs
 }
 let dCoModes = []
 const [dCoRec, dCgRec] = decodeChroma(), dCo = { rec: dCoRec }, dCg = { rec: dCgRec }
 let mism = 0
 for (const [a, b] of [[dY.rec, enc.y.rec], [dCo.rec, enc.c.recs[0]], [dCg.rec, enc.c.recs[1]]]) for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) mism++
-const up = (p, x, y) => { const fx = clamp(x / 2 - 0.25, 0, 639), fy = clamp(y / 2 - 0.25, 0, 383), x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(x0 + 1, 639), y1 = Math.min(y0 + 1, 383), ax = fx - x0, ay = fy - y0
-  return (p[y0 * 640 + x0] * (1 - ax) + p[y0 * 640 + x1] * ax) * (1 - ay) + (p[y1 * 640 + x0] * (1 - ax) + p[y1 * 640 + x1] * ax) * ay }
+const up = (p, x, y) => { const fx = clamp(x / 2 - 0.25, 0, HW - 1), fy = clamp(y / 2 - 0.25, 0, HH - 1), x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(x0 + 1, HW - 1), y1 = Math.min(y0 + 1, HH - 1), ax = fx - x0, ay = fy - y0
+  return (p[y0 * HW + x0] * (1 - ax) + p[y0 * HW + x1] * ax) * (1 - ay) + (p[y1 * HW + x0] * (1 - ax) + p[y1 * HW + x1] * ax) * ay }
 const rgb = Buffer.alloc(CW * PH * 3); let err = 0
 for (let y = 0; y < PH; y++) for (let x = 0; x < CW; x++) {
   const yy = dY.rec[y * CW + x], o = up(dCo.rec, x, y) - 128, g = up(dCg.rec, x, y) - 128, i = (y * CW + x) * 3
@@ -1101,9 +1155,12 @@ for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
 }
 // CDEF (AV1's cdef_find_dir and cdef_filter on Y4 = r + 2g + b, 10-bit style): per 8x8 block a direction and its contrast,
 // per pixel primary taps along it and secondary taps at +-45 degrees; per 64x64 unit one of 8 presets (pri 0..15, sec 0 1 2 4)
-const DAMP = 8, SECS = [0, 1, 2, 4], UW = 20, UH = Math.ceil(H / 64), NU = UW * UH, BW = W / 8, BH = H / 8
-const Y4 = new Int32Array(W * H)
+const DAMP = 8, SECS = [0, 1, 2, 4], UW = CW / 64, UH = Math.ceil(H / 64), NU = UW * UH, BW = W / 8, BH = Math.ceil(H / 8)
+// a last block row that reaches under the picture sees there what the shader's deblock leaves: the bottom row, filtered
+// across its columns only
+const Y4 = new Int32Array(W * BH * 8)
 for (let i = 0; i < W * H; i++) Y4[i] = db[i * 3] + 2 * db[i * 3 + 1] + db[i * 3 + 2]
+for (let i = W * H; i < Y4.length; i++) { const c = toRgb(hp[(H - 1) * W + (i % W)]).map(v => clamp(Math.round(v), 0, 255)); Y4[i] = c[0] + 2 * c[1] + c[2] }
 const DIV = [0, 840, 420, 280, 210, 168, 140, 120, 105]
 const DIRS = new Int8Array(BW * BH), VARS = new Int32Array(BW * BH)
 {
@@ -1199,14 +1256,14 @@ const withY4 = (out, i, y4) => { const dl = (y4 - Y4[i]) / 4; for (let c = 0; c 
     for (let ci = 0; ci < 64; ci++) { if (chosen.includes(ci)) continue; let t = 0; for (let u = 0; u < NU; u++) t += Math.min(best[u], SSE[u][ci]); if (t < bt) { bt = t; bc = ci } }
     chosen.push(bc); for (let u = 0; u < NU; u++) best[u] = Math.min(best[u], SSE[u][bc])
   }
-  chosen.forEach((ci, i) => { words[1120 + (i >> 2)] |= ci << (6 * (3 - (i & 3))) })
+  chosen.forEach((ci, i) => { words[CDEF0 + (i >> 2)] |= ci << (6 * (3 - (i & 3))) })
   for (let u = 0; u < NU; u++) {
     let b = 0; for (let i = 1; i < 8; i++) if (SSE[u][chosen[i]] < SSE[u][chosen[b]]) b = i
-    words[1122 + (u >> 3)] |= b << (3 * (7 - (u & 7)))
+    words[CDEF0 + 2 + (u >> 3)] |= b << (3 * (7 - (u & 7)))
   }
 }
-const presetAt = i => (at(1120 + (i >> 2)) >>> (6 * (3 - (i & 3)))) & 63
-const presetOf = u => presetAt((at(1122 + (u >> 3)) >>> (3 * (7 - (u & 7)))) & 7)
+const presetAt = i => (at(CDEF0 + (i >> 2)) >>> (6 * (3 - (i & 3)))) & 63
+const presetOf = u => presetAt((at(CDEF0 + 2 + (u >> 3)) >>> (3 * (7 - (u & 7)))) & 7)
 const fin = Buffer.alloc(W * H * 3)
 for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
   const ci = presetOf((y >> 6) * UW + (x >> 6)); withY4(fin, y * W + x, cdefAt(x, y, ci >> 2, SECS[ci & 3]))
@@ -1216,15 +1273,18 @@ console.log(`PSNR decoded ${psnr.toFixed(3)}, deblocked ${psnrOf(db).toFixed(3)}
 if (process.env.REF) { // planes and pictures for the shader simulator, 8-bit each, in this order
   const u8 = a => Buffer.from(Uint8Array.from(a))
   writeFileSync(process.env.REF, Buffer.concat([u8(dY.rec), u8(dCo.rec), u8(dCg.rec), rgb, db, fin, Buffer.from(DIRS.buffer), Buffer.from(VARS.buffer)]))
-  writeFileSync(process.env.REF + '.json', JSON.stringify({ order: ['Y 1280x768', 'Co 640x384', 'Cg 640x384', 'rgb 1280x760x3', 'deblocked', 'final', 'cdef dirs int8 160x95', 'cdef vars int32 160x95'], linfo: [...LINFO], cmodes: [...dCoModes] }))
+  writeFileSync(process.env.REF + '.json', JSON.stringify({ order: [`Y ${CW}x${CH}`, `Co ${HW}x${HH}`, `Cg ${HW}x${HH}`, `rgb ${CW}x${PH}x3`, 'deblocked', 'final', `cdef dirs int8 ${BW}x${BH}`, `cdef vars int32 ${BW}x${BH}`], linfo: [...LINFO], cmodes: [...dCoModes] }))
 }
 if (process.env.WORDS) writeFileSync(process.env.WORDS, JSON.stringify(words))
 { // letters per slice: sizes the decoder's per-frame throughput
   const n = []; eachSymbol(enc, () => n[n.length - 1]++, () => {}, () => n.push(0))
   const st = a => `max ${Math.max(...a)}, mean ${(a.reduce((x, v) => x + v, 0) / a.length).toFixed(0)}`
-  console.log(`letters per slice: Y ${st(n.slice(0, 48))}; Co ${st(n.slice(48, 72))}; Cg ${st(n.slice(72))}`)
-  const it = [...ITEMS]; console.log(`items (headers + entries) per slice: Y ${st(it.slice(0, 48))}; Co ${st(it.slice(48, 72))}; Cg ${st(it.slice(72))}; max |level| ${MAXLEV}, max |level x q x s4096| ${MAXLEV * Math.max(...tq) * at(9)} (int limit ${2 ** 31})`)
+  console.log(`letters per slice: Y ${st(n.slice(0, SBH))}; Co ${st(n.slice(SBH, SBH + CSH))}; Cg ${st(n.slice(SBH + CSH))}`)
+  const it = [...ITEMS]; console.log(`items (headers + entries) per slice: Y ${st(it.slice(0, SBH))}; Co ${st(it.slice(SBH, SBH + CSH))}; Cg ${st(it.slice(SBH + CSH))}; max |level| ${MAXLEV}, max |level x q x s4096| ${MAXLEV * Math.max(...tq) * at(9)} (int limit ${2 ** 31})`)
   if (Math.max(...it) > ITEM_BUFFER) throw new Error(`a slice has more than ${ITEM_BUFFER} items: the shader cannot play it`)
+  const most = Math.max(...n.slice(0, SBH + CSH), ...cgSteps(enc))
+  console.log(`decoder steps: at most ${most} of ${STEP_BUFFER} a slice, ${Math.ceil(most / 32)} frames`)
+  if (most >= STEP_BUFFER) throw new Error(`a slice takes ${most} steps, the shader keeps ${STEP_BUFFER}`)
 }
 if (previewPath) {
   writeFileSync(previewPath + '.rgb', fin)
@@ -1239,7 +1299,7 @@ if (previewPath) {
 }
 
 // the loading preview (thumb.mjs) in the words the codec leaves free
-for (const [w, v] of Object.entries(thumbWords(fin, CW, PH))) { if (words[+w]) throw new Error(`word ${w} is in use`); words[+w] = v }
+for (const [w, v] of Object.entries(thumbWords(fin, CW, PH, CDEF0 + (HD ? 72 : 32)))) { if (words[+w]) throw new Error(`word ${w} is in use`); words[+w] = v }
 // --- Svg ---------------------------------------------------------------------------------------------------------
 const step = +stepArg / 1000, gap = +gapArg, dur = +(MOMENTS * step).toFixed(3)
 const hex = v => '#' + v.toString(16).padStart(6, '0')
@@ -1248,10 +1308,14 @@ const cell = (x, y, list, first) =>
   `attributeName="fill" dur="${dur}s" calcMode="discrete" repeatCount="3" values="${list.map(hex).join(';')}"/></path>`
 let body = cell(0, 8, Array.from({ length: MOMENTS }, (_, k) => 0xa50000 + k), true)
 for (let i = 0; i < CELLS; i++) body += cell(i % 16, Math.floor(i / 16), Array.from({ length: MOMENTS }, (_, k) => words[k * CELLS + i]))
-const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90" preserveAspectRatio="none" shape-rendering="crispEdges">` +
+const flat = hex((mean[0] << 16) | (mean[1] << 8) | mean[2])
+// the double page is one still Svg; there is no list-of-colours form of it
+const svg = HD ? pageSvg(Array.from(words), flat) : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90" preserveAspectRatio="none" shape-rendering="crispEdges">` +
   `<rect width="160" height="90" fill="${hex((mean[0] << 16) | (mean[1] << 8) | mean[2])}"/>${body}</svg>`
 writeFileSync(outPath, svg)
+// the same words as a still page (page.mjs), beside <id>-key.svg
+if (!HD && /-key\.svg$/.test(outPath)) writeFileSync(outPath.replace(/-key\.svg$/, '-page.svg'), pageSvg(Array.from(words), flat))
 { const h = new Array(17).fill(0); enc.y.sbs.forEach(sb => { if (sb.part === 0) h[sb.b.mode] += 4; else sb.subs.forEach(b => h[b.mode]++) }); console.log('luma modes (8x8 units, 0..16): ' + h.join(' ')) }
-console.log('chroma modes (Co blocks, 0..8): ' + modeStats(enc) + `; luma 16x16 superblocks ${enc.y.n16} of 3840, chroma ${enc.c.n16} of 960, luma bits ${enc.y.bits.toFixed(0)}`)
+console.log('chroma modes (Co blocks, 0..8): ' + modeStats(enc) + `; luma 16x16 superblocks ${enc.y.n16} of ${SBW * SBH}, chroma ${enc.c.n16} of ${CSW * CSH}, luma bits ${enc.y.bits.toFixed(0)}`)
 console.log(`s ${s.toFixed(4)}, stream ${bitsOut.length} of ${STREAM_BITS} bits, final tables ${tab.bytes.length} bytes, decode mismatches ${mism}, PSNR ${psnr.toFixed(2)} dB; ` +
   `${outPath.replace(/^.*[\\/]/, '')}: ${svg.length} chars (left ${131072 - svg.length})`)
