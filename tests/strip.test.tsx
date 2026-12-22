@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 const STRIP = { plugin: 'prism-themes', component: 'AbovePrompt', props: { hasSurvey: false } } as const
 
-test('the strip reports a missing backdrop layer and offers the extension, on every surface', async ($, on) => {
+test('the strip reports a missing backdrop layer, on every surface', async ($, on) => {
   on('command.register', () => ({ value: { command: 'prism' } }))
   on('session.version', () => ({ value: { version: '2.1.321', base: '2.1.321' } }))
   on('theme.clear', () => ({ value: { isDrawn: false, reason: 'cleared' } }))
@@ -34,8 +34,8 @@ test('the strip reports a missing backdrop layer and offers the extension, on ev
     await ui.press({ key: 'use-dusk' })
     expect((await ui.find({ type: 'Text', text: /^Backdrop/ }))?.text).toBe(
       'Backdrop (official API): unavailable: this app version has no backdrop layer')
-    expect((await ui.find({ type: 'Text', text: /background needs the extension/ }))?.text).toBe(
-      "Dusk's background needs the extension (or a Claude Desktop with the backdrop layer).")
+    expect((await ui.find({ type: 'Text', text: /background can't be drawn/ }))?.text).toBe(
+      "Dusk's background can't be drawn: it needs a Claude Desktop with the backdrop layer.")
     await ui.unmount()
   }
 })

@@ -43,7 +43,8 @@ Do not write into the themes folder before the person approves a draft.
 2. A background file can stay where it is (use its absolute path in `background.file`), or be copied beside the
    theme (use its bare file name). Never copy large videos without asking.
 3. Tell the person to open `/prism` and pick it under **Yours**, and that `/prism doctor` lists any problems with
-   the file. A background needs the extension (`/prism` → **Install extension**).
+   the file. A gradient or an SVG (at most 131,072 characters) is drawn as it is.
+   Claude Desktop does not draw a picture or video file: use the `make-live-wallpaper` skill for those.
 
 ## The theme file (schema 2)
 

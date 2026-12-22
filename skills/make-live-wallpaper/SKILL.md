@@ -57,6 +57,10 @@ The keyframe encode spreads over the machine's cores: about 3 minutes with 12 or
 hour on one; run it in the background and tell the person. (`--quick on` encodes in under a minute at lower quality,
 for checking only; install refuses a quick encode unless `--force`.)
 
+On Windows with a fast graphics card, offer the sharper 1920 x 1140 picture too: add `--hd on` to the same command. It is
+encoded after the usual one and takes longer than it. The person then turns it on with `/prism set live.page hd` (and off
+with `/prism set live.page off`, if coloured dots or a flat colour show instead of the picture).
+
 ## 5. Install, with the person's OK
 
 Installing writes into the person's Prism folder, so ask first.
