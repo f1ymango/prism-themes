@@ -21,7 +21,7 @@ import { THEMES } from '../core/themes'
 import type { ColorsState, Custom, Found, LibraryInfo, Tier1, Tier2 } from '../types'
 import {
   discover, ensureAssets, importV1, inspectBackground, loadLibrary, nextPulseN, providerFor, readPayloadId,
-  listRemoved, ownThemeId, prismHome, removeEvent, removeTheme, restoreTheme, slotOf, sweepEvents, syncInstall, tier2Of, uninstall, VERSION, writeEvent,
+  listRemoved, ownThemeId, prismHome, removeEvent, removeTheme, restoreTheme, setDefaultTheme, slotOf, sweepEvents, syncInstall, tier2Of, uninstall, VERSION, writeEvent,
   writeHealth, writePayload,
 } from './host'
 import { join } from '../core/discover'
@@ -518,13 +518,24 @@ async function applyTheme($: EngineInterface, id: string) {
   $.ui.status(statusOf(t, 'idle'))
 }
 
-async function pickTheme($: EngineInterface, id: string) {
+/** The person's own pick: this session wears it now, and new sessions start with it. Returns what became of the default. */
+async function pickTheme($: EngineInterface, id: string): Promise<string> {
   manual = true
   const t = themeById(id)
   const name = t ? t.name : "Claude's own look"
   const ok = await guard($, 'apply', async () => { await applyTheme($, id); return true })
-  $.ui.toast(ok ? (t ? `Theme: ${name}` : name)
-    : `Prism couldn't switch to ${name}: ${failure('apply')}. The page may still show the old theme. /prism doctor`)
+  if (!ok) {
+    $.ui.toast(`Prism couldn't switch to ${name}: ${failure('apply')}. The page may still show the old theme. /prism doctor`)
+    return 'the default for new sessions was not changed'
+  }
+  const set = await setDefaultTheme($, id).catch(err => ({ error: err instanceof Error ? err.message : String(err) }) as { rules?: Library['rules']; others?: boolean; error?: string })
+  if (set.error) {
+    $.ui.toast(`${t ? `Theme: ${name}` : name}, for this session only: ${set.error}`)
+    return `for this session only: the default could not be saved, ${set.error}`
+  }
+  if (set.rules) library = { ...library, rules: set.rules, ruleErrors: [] }
+  $.ui.toast(t ? `Theme: ${name}` : name)
+  return `also the default for new sessions${set.others ? '; your rules by folder or time of day still come first' : ''}`
 }
 
 /** Rules choose the theme until the person picks one in this session; time rules are checked each minute. */
@@ -750,8 +761,8 @@ ${CENSUS_LEGEND}
     }
     case 'use': {
       if (value !== 'claude' && !themeById(value)) return `No theme "${value}". /prism doctor lists yours.`
-      await pickTheme($, value)
-      return `Theme: ${themeById(value)?.name ?? "Claude's own look"} (for this session; rules resume in the next).`
+      const kept = await pickTheme($, value)
+      return `Theme: ${themeById(value)?.name ?? "Claude's own look"} (${kept}).`
     }
     case 'reload': {
       await reloadLibrary($)
@@ -1032,7 +1043,7 @@ export const register: Register = on => {
         <Box flexDirection="row" flexWrap="wrap" gap={1}>
           {items.map(t => (
             <Button key={`use-${t.id}`} label={t.id === now ? `✓ ${t.name}` : t.name} dimColor={t.id !== now}
-              onPress={() => pickTheme($, t.id)} />
+              onPress={() => pickTheme($, t.id).then(() => undefined)} />
           ))}
         </Box>
       </Box>
