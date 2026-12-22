@@ -149,7 +149,7 @@ const pageColour = (source: string): PageColour | undefined => {
   const m = /<desc>#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})<\/desc>/.exec(source)
   return m ? { red: parseInt(m[1]!, 16) / 255, green: parseInt(m[2]!, 16) / 255, blue: parseInt(m[3]!, 16) / 255 } : undefined
 }
-let liveScene: { scene: string; source: string; id: string; native: boolean; generic: boolean; key: boolean; page?: PageColour } | undefined
+let liveScene: { scene: string; source: string; id: string; native: boolean; generic: boolean; key: boolean; page?: PageColour; hd?: boolean } | undefined
 /** /prism native on|off: play the live wallpaper from <id>-native.svg, an Svg that moves by itself (no shader). */
 let native = false
 /** /prism livedebug on|off: the live player (hooks/live.ts) draws what it reads from the data strip on top. */
@@ -188,16 +188,19 @@ function probeSvg(n: number): string {
  * data, played by hooks/live-key.ts); else <id>-live.svg (picture + its motion in a data strip, hooks/live.ts); else
  * <id>.svg for a theme with its own motion module. The last three work for any theme.
  */
-async function findLive($: EngineInterface, id: string): Promise<{ source: string; generic: boolean; key?: boolean; page?: PageColour } | undefined> {
+async function findLive($: EngineInterface, id: string): Promise<{ source: string; generic: boolean; key?: boolean; page?: PageColour; hd?: boolean } | undefined> {
   if (native) {
     const own = LIVE_THEMES.has(id) ? await loadLive($, id, true) : undefined
     return own ? { source: own, generic: false } : undefined
   }
-  // the still page of the same keyframe, when asked for (/prism set live.page on); its dots are Windows' own font
-  if (discovery.os === 'windows' && choice(await loadSettings($), 'live.page') === 'on') {
-    const source = await loadLive($, `${id}-page`)
+  // a still page, when asked for (/prism set live.page on|hd): hd is <id>-hd.svg, 1920 x 1140, or else as `on` the page of
+  // the usual keyframe. Its dots are Windows' own font. A render hook learns neither the window's size nor whether the
+  // shader runs, so which one fits this computer is the person's choice.
+  const asked = discovery.os === 'windows' ? choice(await loadSettings($), 'live.page') : 'off'
+  for (const kind of asked === 'hd' ? ['hd', 'page'] : asked === 'on' ? ['page'] : []) {
+    const source = await loadLive($, `${id}-${kind}`)
     const page = source && pageColour(source)
-    if (source && page) return { source, generic: true, key: true, page }
+    if (source && page) return { source, generic: true, key: true, page, hd: kind === 'hd' }
   }
   const key = await loadLive($, `${id}-key`)
   if (key) return { source: key, generic: true, key: true }
@@ -473,7 +476,7 @@ async function applyTheme($: EngineInterface, id: string) {
     scene = PROBE_SCENE
   } else if (t && live) {
     scene = sceneName(native ? 'native' : 'live', liveRedraw ? `${t.id}-r${liveRedraw}` : t.id)
-    nextLive = { scene, source: live.source, id: t.id, native, generic: live.generic, key: live.key === true, page: live.page }
+    nextLive = { scene, source: live.source, id: t.id, native, generic: live.generic, key: live.key === true, page: live.page, hd: live.hd }
   } else {
     const source = own ?? (await officialSource($, await themeMedia($, t)))
     if (source) {
@@ -983,6 +986,7 @@ export const register: Register = on => {
         // with no shader the page would show as dots: its flat colour instead
         if (!('Shader' in els)) return <Svg source={`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 9" preserveAspectRatio="none"><rect width="16" height="9" fill="#${hex}"/></svg>`} alt="Your background" />
         const { Shader } = els
+        if (liveScene.hd) return <Shader module="./live-hd.ts" values={{ debug: liveDebug ? 1 : 0, hold: motionOff ? 1 : 0, ...c }}><Svg source={liveSource(liveScene.source)} alt={alt} /></Shader>
         return <Shader module="./live-page.ts" values={{ debug: liveDebug ? 1 : 0, hold: motionOff ? 1 : 0, ...c }}><Svg source={liveSource(liveScene.source)} alt={alt} /></Shader>
       }
       if ('Shader' in els && liveScene.key) {

@@ -9,6 +9,11 @@ const FILES: Record<string, string> = {
     schema: 2, id: 'koi', name: 'Koi', palette: { bg: '#11332d', text: '#e4f2ea', accent: '#ef8a4a' },
   }),
   [`${PRISM}\\live\\koi-key.svg`]: svg('LIVE'),
+  [`${PRISM}\\themes\\pond.json`]: JSON.stringify({
+    schema: 2, id: 'pond', name: 'Pond', palette: { bg: '#11332d', text: '#e4f2ea', accent: '#ef8a4a' },
+  }),
+  [`${PRISM}\\live\\pond-key.svg`]: svg('POND'),
+  [`${PRISM}\\live\\koi-hd.svg`]: svg('SHARP').replace('<rect', '<desc>#516e6a</desc><rect'),
   [`${PRISM}\\live\\koi-page.svg`]: svg('PAGE').replace('<rect', '<desc>#516e6a</desc><rect'),
   'C:\\pics\\mine.svg': svg('MINE'),
   // Claude Desktop's own data folder, so Prism finds the slot the extension used to go in
@@ -133,4 +138,20 @@ test('live.page: off by default; on, the still page plays through its own shader
   expect(tree.includes(`"green":${0x6e / 255}`)).toBe(true)
   await run('reset live.page')
   expect(await drawn()).toBe('LIVE')
+})
+
+test('live.page hd: the 1920 x 1140 page through its own shader, and the usual ones where there is none', async ($, on) => {
+  const { run, drawn } = await start($, on)
+  await run('use koi')
+  await run('set live.page hd')
+  expect(await drawn()).toBe('SHARP')
+  const tree = JSON.stringify(await $.ui.render({ component: 'Backdrop', surface: 'desktop', requestId: 'backdrop', props: { scene: 'prism-live-koi', plugin: 'prism-themes', glass: false } } as never))
+  expect(tree.includes('live-hd')).toBe(true)
+  const hd = FILES[`${PRISM}\\live\\koi-hd.svg`]!
+  delete FILES[`${PRISM}\\live\\koi-hd.svg`]
+  await run('use koi')
+  expect(await drawn()).toBe('PAGE')
+  FILES[`${PRISM}\\live\\koi-hd.svg`] = hd
+  await run('use pond')
+  expect(await drawn()).toBe('POND')
 })

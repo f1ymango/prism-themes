@@ -51,6 +51,15 @@ data channel (16.5 s of changes, then 20 s still, repeating). Desktop shows the 
 shader, during a rest after a quick restart, and on GPUs too weak for the shader. Only a few hundred characters are
 free in the Svg, enough for a colour gradient, not a picture.
 
+**With `live.page` on or hd, a slow GPU shows coloured dots and a small window a flat colour.** The dots are the page the
+shader reads. A plugin learns neither the window's size nor whether its shader runs, so Prism cannot switch by itself.
+The flat colour goes once the window is large enough (about 1100 x 700 for `on`, 1200 x 750 for `hd`). *Workaround:*
+`/prism set live.page off`, which is the default.
+
+**A very detailed wallpaper converted before 0.12.0 can have black or wrong blocks towards the right of some rows.** The
+player keeps 4096 decoding steps for each row of blocks, and the converter did not count them. *Fix:* convert it again with
+0.12.0 or later.
+
 **Content that appears cannot be drawn, and straight lines near it can bend.** The motion warps one keyframe. A
 curtain sliding over a window or hair uncovering a wall shows things the keyframe does not have, and the warp
 stretches what is there instead. Layers (`--layers`) keep a moving figure from dragging its background along; the

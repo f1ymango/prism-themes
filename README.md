@@ -137,7 +137,7 @@ They apply on top of whichever theme is on, and stay when you switch themes.
 | `background.fit` | cover, contain | the theme's | fill the window, or show the whole picture |
 | `background.interval` | 5–3600 s | the theme's | seconds per picture in a slideshow |
 | `text.halo` | 0–20 px | 8 | glow around text over a background (0 turns it off) |
-| `live.page` | on, off | off | live wallpapers read from a still page of Braille glyphs. Windows, a fast GPU, and a window of about 1100 x 700 or more. A wallpaper made before this needs `repack.mjs` (in the converter's `scripts/`) once |
+| `live.page` | on, hd, off | off | live wallpapers read from a still page of Braille glyphs. Windows and a fast GPU: on a slow one the page shows as coloured dots, so set it back to `off`. `hd` plays the sharper 1920 x 1140 picture of a wallpaper converted with `--hd on`, in a window of about 1200 x 750 or more, and is `on` for the others. `on` plays the usual picture, in about 1100 x 700 or more; a wallpaper made before this needs `repack.mjs` (in the converter's `scripts/`) once. In a smaller window only a flat colour shows until the window is made larger |
 | `reactions` | on, off | on | composer glow while a tool runs, shake on errors, edge glow while waiting |
 
 Shortcuts: `/prism glass`, `blur`, `panels`, `dim`, `fit` and `every` set `panels.tint`, `panels.blur`,
