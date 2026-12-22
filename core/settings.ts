@@ -37,6 +37,8 @@ export const SETTINGS: SettingDef[] = [
     help: 'seconds per picture in a slideshow (unset: the theme\'s own, or 60)' },
   { key: 'text.halo', spec: { type: 'number', min: 0, max: 20, unit: 'px' }, fallback: 8,
     help: 'glow around text over a background, for readability (0 turns it off)' },
+  { key: 'live.page', spec: { type: 'choice', choices: ['off', 'on'] }, fallback: 'off',
+    help: 'live wallpapers read from a still page: starts sooner and rests when held; needs Windows, a fast GPU and a window of about 1100 x 700 or more' },
   { key: 'reactions', spec: { type: 'choice', choices: ['on', 'off'] }, fallback: 'on',
     help: 'composer glow while a tool runs, shake on errors, edge glow while waiting for you' },
 ]

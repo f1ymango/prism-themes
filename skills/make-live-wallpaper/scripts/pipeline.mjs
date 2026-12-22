@@ -331,7 +331,7 @@ function install(st, force) {
   if (!existsSync(dirname(home))) throw new Problem(`${dirname(home)} does not exist, so there is nowhere to put Prism's folder.`, 'Install Claude Desktop and the prism-themes plugin first, then run install again.')
   const fresh = !existsSync(home)
   const bgFile = JSON.parse(readFileSync(join(st.dir, 'themes', `${st.id}.json`), 'utf8')).background.file
-  const files = [['live', `${st.id}-key.svg`], ['themes', `${st.id}.json`], ['themes', bgFile]]
+  const files = [['live', `${st.id}-key.svg`], ...(existsSync(join(st.dir, 'live', `${st.id}-page.svg`)) ? [['live', `${st.id}-page.svg`]] : []), ['themes', `${st.id}.json`], ['themes', bgFile]]
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19), lines = fresh ? ["Made Prism's folder (the prism-themes plugin must be installed for the theme to show)"] : []
   for (const [d, f] of files) {
     mkdirSync(join(home, d), { recursive: true })

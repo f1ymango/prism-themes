@@ -141,37 +141,8 @@ export async function writeHealth($: EngineInterface, slot: string, health: Heal
   await $.fs.write(path, text)
 }
 
-async function userEnvIsSet($: EngineInterface, os: OS) {
-  const { stdout } = os === 'windows'
-    ? await $.process.run(['powershell', '-NoProfile', '-NonInteractive', '-Command',
-      "[Environment]::GetEnvironmentVariable('REACT_PROFILE','User')"])
-    : await $.process.run(['launchctl', 'getenv', 'REACT_PROFILE'])
-  return stdout.trim() === '1'
-}
-
 const AGENT = 'com.prism-themes.react-profile'
 const agentFile = (home: string) => join(home, 'Library', 'LaunchAgents', `${AGENT}.plist`)
-const AGENT_PLIST = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>${AGENT}</string>
-  <key>ProgramArguments</key>
-  <array><string>/bin/launchctl</string><string>setenv</string><string>REACT_PROFILE</string><string>1</string></array>
-  <key>RunAtLoad</key><true/>
-</dict>
-</plist>
-`
-
-async function setUserEnv($: EngineInterface, os: OS) {
-  if (os === 'windows') {
-    return (await $.process.run(['powershell', '-NoProfile', '-NonInteractive', '-Command',
-      "[Environment]::SetEnvironmentVariable('REACT_PROFILE','1','User')"])).exitCode
-  }
-  await $.fs.write(agentFile((await $.env.get('HOME'))!), AGENT_PLIST)
-  return (await $.process.run(['launchctl', 'setenv', 'REACT_PROFILE', '1'])).exitCode
-}
-
 async function clearUserEnv($: EngineInterface, os: OS) {
   if (os === 'windows') {
     await $.process.run(['powershell', '-NoProfile', '-NonInteractive', '-Command',
@@ -429,32 +400,6 @@ export async function importV1($: EngineInterface, from: string): Promise<string
     out.push(`${e.name}: imported as ${String(file.id)}${notes.length ? ` (${notes.join('; ')})` : ''}`)
   }
   return out.length ? out : [`No .json themes in ${from}`]
-}
-
-/** C8: write our files into the slot found by C1 and record exactly what we changed. */
-export async function install($: EngineInterface, d: Discovery, payload: Payload | Record<string, never>): Promise<Outcome> {
-  const slot = slotOf(d)
-  if (!d.os || !slot || !d.userData) return { ok: false, message: 'Could not find Claude Desktop\'s data folder. Is the app running?' }
-  const extensions = join(d.userData, 'extensions')
-  const before = await readRecord($, slot)
-  const extensionsExisted = before ? before.extensionsExisted : await $.fs.exists(extensions)
-  const slotExisted = before ? before.slotExisted : await $.fs.exists(slot)
-  const envWasSet = await userEnvIsSet($, d.os)
-  const setEnv = before?.setEnv || !envWasSet
-
-  const manifest = await readJson<Manifest>($, join(slot, 'manifest.json'))
-  await $.fs.write(join(slot, OUR_JS), await assembleScript($))
-  await writePayload($, slot, payload)
-  await $.fs.write(join(slot, 'manifest.json'), JSON.stringify(withOurs(manifest, VERSION), null, 2))
-  if (!envWasSet && (await setUserEnv($, d.os)) !== 0) {
-    return { ok: false, message: 'The extension is copied, but REACT_PROFILE=1 could not be set.' }
-  }
-  const record: InstallRecord = {
-    version: VERSION, installedAt: await $.clock.now(), userData: d.userData, setEnv, slotExisted, extensionsExisted,
-  }
-  await $.fs.write(join(slot, OUR_RECORD), JSON.stringify(record, null, 2))
-  const quit = d.os === 'windows' ? 'also from the system tray' : 'Cmd+Q'
-  return { ok: true, message: `Installed. Quit Claude Desktop fully (${quit}) and open it again.` }
 }
 
 /** C8: undo what the install record says we did, and leave everything else in the slot alone. */
