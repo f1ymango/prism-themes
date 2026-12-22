@@ -19,6 +19,8 @@ export type Draft = {
   /** a picture, video or folder, relative to the theme file's folder (or absolute) */
   media?: { path: string; fit: 'cover' | 'contain'; dim: number; interval: number }
   panels?: Panels
+  /** colour of the glass side panels, #rrggbb; else the dark background */
+  panelColor?: string
   status?: Status
   /** raw CSS variables: an escape hatch, tied to the app's current token names */
   tokens?: Record<string, string>
@@ -105,6 +107,9 @@ export const parseTheme = (raw: unknown): Parsed => {
     if (raw.panels === 'glass' || raw.panels === 'clear' || raw.panels === 'solid') d.panels = raw.panels
     else errors.push('panels: glass, clear or solid')
   }
+  if (raw.panelColor !== undefined) {
+    if (isHex(raw.panelColor)) d.panelColor = String(raw.panelColor).toLowerCase(); else warnings.push('panelColor: ignored (a #rrggbb colour)')
+  }
   if (raw.status !== undefined) {
     const s = raw.status
     if (isObj(s) && (['idle', 'tool', 'error', 'done'] as const).every(k => str(s[k], 80))) {
@@ -139,6 +144,8 @@ export const finalize = (id: string, lookup: (id: string) => Draft | undefined):
   const merged: Draft = { id }
   for (const d of [...chain].reverse()) {
     for (const [k, v] of Object.entries(d) as [keyof Draft, unknown][]) if (v !== undefined && k !== 'id' && k !== 'extends') (merged as Record<string, unknown>)[k] = v
+    // a panel colour goes with the look it was chosen for: a child with its own colours or background does not inherit it
+    if (!d.panelColor && (d.palette || d.variants || d.media || d.background)) delete merged.panelColor
     if (d.palette) delete merged.variants
     if (d.variants) delete merged.palette
     if (d.background) delete merged.media
@@ -150,7 +157,7 @@ export const finalize = (id: string, lookup: (id: string) => Draft | undefined):
     theme: {
       id, name: merged.name ?? id, tagline: merged.tagline ?? '', palette: pal, variants: merged.variants,
       font: merged.font, radius: merged.radius, background: merged.background, media: merged.media,
-      panels: merged.panels, status: merged.status, tokens: merged.tokens, css: merged.css,
+      panels: merged.panels, panelColor: merged.panelColor, status: merged.status, tokens: merged.tokens, css: merged.css,
     },
     errors: [],
   }
