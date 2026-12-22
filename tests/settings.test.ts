@@ -22,6 +22,9 @@ test('settings: keys, shortcuts and values are checked, with units allowed', asy
   expect(parseValue(def('composer.tint'), '1.2')).toEqual({ error: 'composer.tint is a number from 0 to 0.9' })
   expect(parseValue(def('reactions'), 'OFF')).toEqual({ value: 'off' })
   expect(parseValue(def('panels.style'), 'frosted')).toEqual({ error: 'panels.style is one of: glass, clear, solid' })
+  expect(parseValue(def('panels.color'), '#2E3A4C')).toEqual({ value: '#2e3a4c' })
+  expect(parseValue(def('panels.color'), 'blue')).toEqual({ error: 'panels.color is a colour like #2e3a4c' })
+  expect(cleanSettings({ 'panels.color': 'rgba(0,0,0,0)' })).toEqual({})
   for (const target of Object.values(ALIASES)) expect(SETTINGS.some(s => s.key === target)).toBe(true)
 })
 

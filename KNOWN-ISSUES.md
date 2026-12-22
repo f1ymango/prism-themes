@@ -23,6 +23,12 @@ off another GPU. The live keyframe's data travels as an animated Svg, and the pa
 the player, which keeps it drawing. `/prism motion off` holds the picture still but does not lower this. It stops when
 the window is minimised or hidden. *Workaround:* a static theme on battery.
 
+**The side panels never go fully clear.** In dark mode Desktop paints them with 74% of the glass tint (88% in light mode)
+over at least 56 px of blur, and drops any transparency in the tint colour, so `panels.style clear`, `panels.tint` and
+`panels.blur` only change the middle of the window (measured on Desktop 19.39161). *Workaround:*
+`/prism set panels.color` with a dark colour taken from the wallpaper, such as `#2e3a4c`, makes them blend in. A colour
+too light for dark mode makes Desktop paint the panels solid.
+
 **Dragging the window's size stretches the wallpaper until you let go.** The player pauses around a resize and shows
 its last frame scaled. It is correct again on release.
 

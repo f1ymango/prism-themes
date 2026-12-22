@@ -1,9 +1,12 @@
 // Every adjustable part of Prism, in one table: /prism set <key> <value>, /prism reset <key|all>.
 // Pure: register.tsx stores the values ($.store 'settings') and hands them to resolve().
 
+import { isHex } from './palette'
+
 export type SettingSpec =
   | { type: 'number'; min: number; max: number; unit?: string }
   | { type: 'choice'; choices: readonly string[] }
+  | { type: 'color' }
 
 export type SettingDef = {
   key: string
@@ -20,6 +23,8 @@ export const SETTINGS: SettingDef[] = [
     help: 'how strongly glass panels are tinted (lower is clearer)' },
   { key: 'panels.blur', spec: { type: 'number', min: 0, max: 40, unit: 'px' }, fallback: 14,
     help: 'blur behind glass panels (0 is crisp)' },
+  { key: 'panels.color', spec: { type: 'color' },
+    help: 'colour of the glass panels (unset: the theme\'s dark background); keep it dark in dark mode, or the app makes the panels solid' },
   { key: 'composer.tint', spec: { type: 'number', min: 0, max: 0.9 }, fallback: 0.6,
     help: 'how strongly the box you type in is tinted over a background' },
   { key: 'composer.blur', spec: { type: 'number', min: 0, max: 40, unit: 'px' }, fallback: 10,
@@ -59,6 +64,9 @@ export const parseValue = (def: SettingDef, raw: string): { value: number | stri
   if (s.type === 'choice') {
     return s.choices.includes(v) ? { value: v } : { error: `${def.key} is one of: ${s.choices.join(', ')}` }
   }
+  if (s.type === 'color') {
+    return isHex(v) ? { value: v } : { error: `${def.key} is a colour like #2e3a4c` }
+  }
   const n = Number(s.unit ? v.replace(new RegExp(`${s.unit}$`), '') : v)
   if (v === '' || !Number.isFinite(n) || n < s.min || n > s.max) {
     return { error: `${def.key} is a number from ${s.min} to ${s.max}${s.unit ? ` (${s.unit})` : ''}` }
@@ -90,7 +98,7 @@ const show = (def: SettingDef, v: number | string | undefined) =>
 export const describeSettings = (settings: Settings): string[] =>
   SETTINGS.map(def => {
     const set = settings[def.key]
-    const range = def.spec.type === 'choice' ? def.spec.choices.join('|') : `${def.spec.min}–${def.spec.max}${def.spec.unit ?? ''}`
+    const range = def.spec.type === 'choice' ? def.spec.choices.join('|') : def.spec.type === 'color' ? '#rrggbb' : `${def.spec.min}–${def.spec.max}${def.spec.unit ?? ''}`
     const now = set !== undefined ? `${show(def, set)} (set)` : show(def, def.fallback)
     return `${def.key.padEnd(20)} ${now.padEnd(18)} ${range.padEnd(18)} ${def.help}`
   })
