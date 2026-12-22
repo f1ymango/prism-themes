@@ -24,7 +24,7 @@ export function glassFor(t: Theme | undefined, opts: { panels?: Panels; panelTin
   const style = opts.panels ?? t?.panels ?? 'glass'
   if (style === 'solid') return false
   const blur = Math.max(0, Math.min(40, opts.panelBlur ?? 14))
-  const tint = opts.panelColor ?? (t ? (t.variants ? t.variants.dark.bg : t.palette.bg) : '#000000')
+  const tint = opts.panelColor ?? t?.panelColor ?? (t ? (t.variants ? t.variants.dark.bg : t.palette.bg) : '#000000')
   return style === 'clear' ? { blur: 0, tint, opacity: 0 } : { blur, tint, opacity: Math.max(0, Math.min(0.9, opts.panelTint ?? 0.4)) }
 }
 

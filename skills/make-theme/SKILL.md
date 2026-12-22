@@ -71,6 +71,7 @@ Do not write into the themes folder before the person approves a draft.
   // "background": { "file": "koi.mp4", "fit": "cover", "dim": 0.3, "interval": 60 },
 
   "panels": "glass",                   // side panels over the background: glass, clear or solid
+  "panelColor": "#1d3a36",              // optional: colour of the glass panels; a dark one that suits the background's sides
   "status": { "idle": "◌", "tool": "◌ {tool}…", "error": "◌ {tool} failed", "done": "◎ done" },
   "css": "koi-evening.css"             // optional stylesheet beside the theme
 }

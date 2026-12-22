@@ -130,7 +130,7 @@ They apply on top of whichever theme is on, and stay when you switch themes.
 | `panels.style` | glass, clear, solid | glass | side panels over a background |
 | `panels.tint` | 0–0.9 | 0.4 | how strongly glass panels are tinted (lower is clearer) |
 | `panels.blur` | 0–40 px | 14 | blur behind glass panels (0 is crisp) |
-| `panels.color` | `#rrggbb` | the theme's dark background | colour of the glass panels, on the official route |
+| `panels.color` | `#rrggbb` | the theme's `panelColor`, else its dark background | colour of the glass panels, on the official route. A live wallpaper brings a matching colour of its own; one you set here covers every theme's until `/prism reset panels.color` |
 | `composer.tint` | 0–0.9 | 0.6 | tint of the box you type in, over a background |
 | `composer.blur` | 0–40 px | 10 | blur behind the box you type in |
 | `background.dim` | 0–0.9 | the theme's | veil over a picture or video background |
