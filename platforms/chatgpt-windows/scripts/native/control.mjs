@@ -30,8 +30,12 @@ async function status() {
   const hostRunning = !!host && host.state === 'running' && isProcessAlive(host.pid) && host.parent === worker?.pid && Date.now()-Date.parse(host.at)<15000;
   const supervisorRunning = !!supervisor && supervisor.state === 'running' && isProcessAlive(supervisor.pid) && Date.now()-Date.parse(supervisor.at)<15000;
   const compatibilityReviewRequired = worker?.state === 'unsupported' || supervisor?.state === 'paused';
-  const recovering = !compatibilityReviewRequired && ((supervisorRunning && (!workerRunning || !hostRunning)) || (hostRunning && ((host?.attaching??0)>0 || (host?.discovering??0)>0 || (host?.updatingWindows??0)>0)));
+  const recovering = !compatibilityReviewRequired && ((supervisorRunning && (!workerRunning || !hostRunning)) || (hostRunning && ((host?.retrying??0)>0 || (host?.attaching??0)>0 || (host?.discovering??0)>0 || (host?.updatingWindows??0)>0)));
   return { installed: !!installation?.enabled, implementationVersion: installation?.implementationVersion??1, supervisorRunning, supervisorRestarts: supervisorRunning?supervisor.restarts:0, supervisorState: supervisor?.state??'not-started', workerRunning, hostRunning, workerState: worker?.state ?? 'not-installed', recovering, compatibilityReviewRequired,
+    autoUpdate: installation?.autoUpdate === true,
+    visualHealth: hostRunning && host.preferencesRevision === expectedRevision
+      ? host.windows.filter(w => w.applied).map(w => ({status:w.health ?? 'unobserved',coverage:w.coverage ?? null})) : [],
+    retryingProcesses: hostRunning ? host.retrying ?? 0 : 0,
     appPackage: installation?.package??null,compatibilitySource:installation?.compatibilitySource??'pinned-baseline',
     message: ['error','paused'].includes(supervisor?.state)?supervisor.message:worker?.message??null,
     enabled: preferences?.enabled ?? false, settings: preferences?.settings ?? null, theme: preferences ? normalizeTheme(preferences.theme) : null,
@@ -43,8 +47,9 @@ async function status() {
     deferredWindows: hostRunning ? host.windows.filter(w=>w.deferred).length : 0,
     attachingWindows: hostRunning ? host.attaching??0 : 0,
     updatingWindows: hostRunning ? host.updatingWindows??0 : 0,
-    restartRequired: workerRunning && hostRunning && host.windows.length === 0 && !(host.attaching??0) && !(host.discovering??0) && !(host.knownProcesses??0) && !(host.updatingWindows??0),
-    warning: hostRunning ? host.warning : null, errors: hostRunning ? [...host.errors, ...host.waiting] : [] };
+    restartRequired: workerRunning && hostRunning && host.windows.length === 0 && !host.retrying && !(host.attaching??0) && !(host.discovering??0) && !(host.knownProcesses??0) && !(host.updatingWindows??0),
+    warning: hostRunning ? host.warning ?? (host.windows.some(w=>w.applied && w.health==='obstructed')
+      ? 'A reviewed wallpaper layer is obstructed. Check visualHealth for details.' : null) : null, errors: hostRunning ? [...host.errors, ...host.waiting] : [] };
 }
 
 try {

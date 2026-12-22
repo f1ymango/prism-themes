@@ -1,5 +1,7 @@
 param([string]$InstallRoot=(Join-Path $env:LOCALAPPDATA 'PrismChatGPT'), [switch]$NoStartup)
 . (Join-Path $PSScriptRoot 'common.ps1')
+$maintenance=Enter-PrismMaintenance $InstallRoot
+try {
 $installation=Read-PrismInstallation $InstallRoot
 if (!('PrismPackageSession' -as [type])) { Add-Type -Path (Join-Path $InstallRoot 'app\native\PackageSession.cs') }
 Stop-PrismWorker $InstallRoot $installation
@@ -14,3 +16,5 @@ if (!$NoStartup) {
 $installation.enabled=$false
 Write-PrismJson (Join-Path $InstallRoot 'installation.json') $installation
 [ordered]@{removed=$true;packageCallbackAbsent=$(if($installation.testNoHook){$null}else{!(Test-PrismHookOwnership $installation.package $command)});appRestartNeededToCloseDebugEndpoint=$true;wallpaperFilesRetained=$true} | ConvertTo-Json -Compress
+
+} finally { $maintenance.ReleaseMutex(); $maintenance.Dispose() }

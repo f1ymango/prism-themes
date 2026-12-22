@@ -1,13 +1,14 @@
 import { normalizeSettings } from './settings.mjs';
 import { parsePrismCommand } from './prism-command.mjs';
 import { browserImageInfo } from './browser-image-info.mjs';
-import { wallpaperStyle } from './wallpaper-style.mjs';
+import { wallpaperStyle, surfaceRoles, inspectSurfaces } from './wallpaper-style.mjs';
 import { normalizeTheme, deriveTheme } from './theme.mjs';
 
 // Serialized into the app's isolated world. Shared DOM changes are restricted to owned
 // elements/attributes and reviewed surfaces under #root. Shared styles are removed
 // with the owned stylesheet, restoring native backgrounds without inline edits.
-export async function wallpaperRuntime(action, options, validateSettings, parseCommand, inspectImage, makeStyle, validateTheme, derive) {
+export async function wallpaperRuntime(action, options, validateSettings, parseCommand, inspectImage, styleFor, validateTheme, derive, roles, inspect) {
+  const makeStyle = (id, theme) => styleFor(id, theme, roles);
   const key = '__prismWallpaperV1', loadingKey = '__prismWallpaperLoadingV1', transferKey = '__prismWallpaperTransferV1';
   const layerId = 'prism-wallpaper-v1', styleId = 'prism-wallpaper-style-v1', controlsId = 'prism-wallpaper-controls-v1';
   const attribute = 'data-prism-wallpaper', surfaceAttribute = 'data-prism-wallpaper-surface';
@@ -37,6 +38,7 @@ export async function wallpaperRuntime(action, options, validateSettings, parseC
     playback: state?.img.tagName === 'VIDEO' ? { paused: state.img.paused, currentTime: state.img.currentTime, muted: state.img.muted, loop: state.img.loop, pauseReason: state.pauseReason ?? null } : null,
     pointerEvents: state ? getComputedStyle(state.layer).pointerEvents : null,
     ariaHidden: state?.layer.getAttribute('aria-hidden') ?? null,
+    coverage: state && (action !== 'renew' || !document.hidden) ? inspect(roles, runId) : null,
     surfaceCount: state?.surfaces.size ?? 0,
     ownedSurfaceAttributes: document.querySelectorAll(`[${surfaceAttribute}="${runId}"]`).length,
     rootAttributePresent: document.documentElement.getAttribute(attribute) === runId,
@@ -45,7 +47,7 @@ export async function wallpaperRuntime(action, options, validateSettings, parseC
     controllerError: state?.controllerError ?? null,
     panelOpen: state?.panelOpen ?? false,
     pickerBusy: state?.pickerBusy ?? false,
-    visible: !!state && state.layer.getBoundingClientRect().width > 0 && (state.img.tagName === 'VIDEO' ? state.img.readyState >= 2 && state.img.videoWidth > 0 : state.img.complete && state.img.naturalWidth > 0),
+    visible: !!state && state.layer.getBoundingClientRect().width > 0 && state.layer.getBoundingClientRect().height > 0 && state.img.isConnected && (state.img.tagName === 'VIDEO' ? state.img.readyState >= 2 && state.img.videoWidth > 0 : state.img.complete && state.img.naturalWidth > 0),
   });
 
   const discardTransfer = pending => {
@@ -112,10 +114,18 @@ export async function wallpaperRuntime(action, options, validateSettings, parseC
   if (action === 'remove') { dispose(current); return status(null); }
   if (current && ['apply','update','renew'].includes(action)) {
     const css = makeStyle(runId, current.effectiveTheme);
+    if (!current.style.isConnected) document.head.append(current.style);
+    if (!document.documentElement.hasAttribute(attribute)) document.documentElement.setAttribute(attribute, runId);
     if (current.style.textContent !== css) current.style.textContent = css;
   }
   if (action === 'renew') {
     if (current) { clearTimeout(current.timer); current.timer = setTimeout(() => dispose(current), ttlMs); syncPlayback(current); }
+    // Background checks can lose their stylesheet and surface markers together.
+    // Avoid scanning idle hidden windows unless a previously owned node changed.
+    if (current?.recheck && (!document.hidden || current.observedRoot !== document.getElementById('root') ||
+        [...current.surfaces].some(node => !node.isConnected || !node.hasAttribute(surfaceAttribute)))) {
+      current.recheck();
+    }
     return status(current);
   }
   if (action === 'update' && !current) throw new Error('Apply an image before updating its settings.');
@@ -161,20 +171,20 @@ export async function wallpaperRuntime(action, options, validateSettings, parseC
     const root = document.getElementById('root');
     if (!root) throw new Error('The reviewed app root was not found.');
     const found = new Set();
-    const candidates = [...root.querySelectorAll('.bg-surface, main, [data-app-shell-surface-backing="true"]')].slice(0, 1000);
+    const candidates = [...root.querySelectorAll('.bg-surface,main,' + roles.backing)].slice(0, 1000);
     for (const element of candidates) {
-      if (element.closest('[role="dialog"],[aria-modal="true"],pre,code')) continue;
+      if (element.closest(roles.exclude)) continue;
       const computed = getComputedStyle(element);
       if (computed.visibility !== 'visible' || computed.display === 'none') continue;
       const rect = element.getBoundingClientRect();
-      const mainSurface = element.tagName === 'MAIN' && (element.getAttribute('data-app-shell-main-surface') === 'default' || [...element.classList].some(name => name.startsWith('MainContentSurface-')));
-      const shellBacking = element.getAttribute('data-app-shell-surface-backing') === 'true' && element.parentElement?.getAttribute('data-app-shell-workspace') === 'true' && computed.pointerEvents === 'none';
+      const mainSurface = element.matches(roles.main);
+      const shellBacking = element.matches(roles.backing) && computed.pointerEvents === 'none';
       if (mainSurface || shellBacking ? (rect.width < innerWidth * .3 || rect.height < innerHeight * .5) : (rect.width < innerWidth * .85 || rect.height < innerHeight * .85)) continue;
       if (element.hasAttribute(surfaceAttribute) && element.getAttribute(surfaceAttribute) !== runId) continue;
       found.add(element);
     }
     for (const element of state.surfaces) if (!found.has(element) && element.getAttribute(surfaceAttribute) === runId) element.removeAttribute(surfaceAttribute);
-    for (const element of found) element.setAttribute(surfaceAttribute, runId);
+    for (const element of found) if (!element.hasAttribute(surfaceAttribute)) element.setAttribute(surfaceAttribute, runId);
     state.surfaces = found;
     // Match the native foreground: dark text receives a light wash, light text a dark wash.
     const foreground = getComputedStyle(found.values().next().value ?? root).color.match(/[\d.]+/g)?.slice(0, 3).map(Number);
@@ -261,7 +271,7 @@ export async function wallpaperRuntime(action, options, validateSettings, parseC
         let binary = ''; for (let start = 0; start < bytes.length; start += 8192) binary += String.fromCharCode(...bytes.subarray(start, start + 8192));
         const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
         const image = { ...info, name: file.name, dataBase64: btoa(binary), sha256: [...digest].map(value => value.toString(16).padStart(2,'0')).join('') };
-        await wallpaperRuntime('apply', { runId, image, settings: state.settings, mode: state.mode }, validateSettings, parseCommand, inspectImage, makeStyle);
+        await wallpaperRuntime('apply', { runId, image, settings: state.settings, mode: state.mode }, validateSettings, parseCommand, inspectImage, styleFor, validateTheme, derive, roles, inspect);
         if (await persist(image)) tell('Wallpaper saved.');
       } catch (error) { state.controllerError = error.message; tell(error.message); }
       finally { state.pickerBusy = false; choose.disabled = false; picker.value = ''; }
@@ -371,7 +381,7 @@ export async function wallpaperRuntime(action, options, validateSettings, parseC
       style.textContent = makeStyle(runId);
       state = { runId, layer, veil, style, controls: null, surfaces: new Set(), image, img, objectUrl: null, timer: null, refreshTimer: null, observer: null, controllerError: null, mode: options.mode === 'session' ? 'session' : 'preview', hostCommand: null, theme, pixels, effectiveTheme: null };
       state.motion = matchMedia('(prefers-reduced-motion: reduce)');
-      state.onPlaybackChange = () => syncPlayback(state);
+      state.onPlaybackChange = () => { syncPlayback(state); state.onResize?.(); };
       document.addEventListener('visibilitychange', state.onPlaybackChange);
       state.motion.addEventListener('change', state.onPlaybackChange);
       Object.defineProperty(globalThis, key, { value: state, configurable: true });
@@ -390,7 +400,17 @@ export async function wallpaperRuntime(action, options, validateSettings, parseC
         state.observer = new MutationObserver(records => {
           if (records.some(record => !state.layer.contains(record.target) && !state.controls?.contains(record.target) && record.target !== state.style)) schedule();
         });
-        state.observer.observe(document.getElementById('root'), { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'data-app-shell-main-surface', 'data-app-shell-surface-backing', 'data-app-shell-workspace'] });
+        state.recheck = () => {
+          const root = document.getElementById('root');
+          if (!root) return;
+          if (root !== state.observedRoot) {
+            state.observer.disconnect();
+            state.observedRoot = root;
+            state.observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'data-app-shell-main-surface', 'data-app-shell-surface-backing', 'data-app-shell-workspace', 'data-thread-scroll-footer'] });
+          }
+          refreshSurfaces(state);
+        };
+        state.recheck();
         state.themeObserver = new MutationObserver(schedule);
         state.themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
       } catch (error) { dispose(state); throw error; }
@@ -418,4 +438,4 @@ export async function wallpaperRuntime(action, options, validateSettings, parseC
   }
 }
 
-export const wallpaperExpression = (action, options) => `(${wallpaperRuntime.toString()})(${JSON.stringify(action)},${JSON.stringify(options)},${normalizeSettings.toString()},${parsePrismCommand.toString()},${browserImageInfo.toString()},${wallpaperStyle.toString()},${normalizeTheme.toString()},${deriveTheme.toString()})`;
+export const wallpaperExpression = (action, options) => `(${wallpaperRuntime.toString()})(${JSON.stringify(action)},${JSON.stringify(options)},${normalizeSettings.toString()},${parsePrismCommand.toString()},${browserImageInfo.toString()},${wallpaperStyle.toString()},${normalizeTheme.toString()},${deriveTheme.toString()},${JSON.stringify(surfaceRoles)},${inspectSurfaces.toString()})`;
