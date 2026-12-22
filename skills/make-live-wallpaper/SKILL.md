@@ -57,21 +57,27 @@ The keyframe encode spreads over the machine's cores: about 3 minutes with 12 or
 hour on one; run it in the background and tell the person. (`--quick on` encodes in under a minute at lower quality,
 for checking only; install refuses a quick encode unless `--force`.)
 
-On Windows with a fast graphics card, offer the sharper 1920 x 1140 picture too: add `--hd on` to the same command. It is
-encoded after the usual one and takes longer than it. The person then turns it on with `/prism set live.page hd` (and off
-with `/prism set live.page off`, if coloured dots or a flat colour show instead of the picture).
+On Windows the sharper 1920 x 1140 picture is made too. It is encoded after the usual one and takes longer than it; on a
+computer without a fast graphics card, which cannot play it, add `--hd off`. The person turns it on once, for every
+wallpaper, with `/prism set live.page hd` (and off with `/prism set live.page off`, if coloured dots or a flat colour show
+instead of the picture).
 
 ## 5. Install, with the person's OK
 
-Installing writes into the person's Prism folder, so ask first.
+Installing writes into the person's Prism folder and makes the theme their default, so ask first, unless they already
+asked for the wallpaper to be installed.
 
 ```
 node $S/pipeline.mjs install "<folder>"
 ```
 
 It copies the keyframe, theme and background into `~/.claude/prism-themes/`, keeping a dated backup of anything it
-replaces. Then the person must, on Windows, have Transparency effects and Animation effects on (Settings), quit
-Claude Desktop fully and start it again, and type `/prism use <id>`. The sharp picture draws a few seconds after a
+replaces. It also makes the theme the default, the one new sessions start with: in `rules.json` it changes the rule that has
+no condition, or adds one last, so rules by folder or time of day still win. If the person only wants to try the
+wallpaper, add `--default off`.
+
+Then the person types `/prism reload` (Prism finds a new theme only after it) and `/prism use <id>`, and on Windows has
+Transparency effects and Animation effects on (Settings). The sharp picture draws a few seconds after a
 blurred preview; after a quick restart it can take up to about 5 minutes (Desktop pauses wallpapers after an
 unclean stop). If it still looks wrong, `/prism startlog` shows what happened at start-up. While visible, a live
 wallpaper keeps the GPU busy (about half of an integrated GPU). `/prism motion off` holds it still and
