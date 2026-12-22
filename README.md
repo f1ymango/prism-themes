@@ -137,7 +137,7 @@ They apply on top of whichever theme is on, and stay when you switch themes.
 | `background.fit` | cover, contain | the theme's | fill the window, or show the whole picture |
 | `background.interval` | 5–3600 s | the theme's | seconds per picture in a slideshow |
 | `text.halo` | 0–20 px | 8 | glow around text over a background (0 turns it off) |
-| `live.page` | on, hd, off | off | live wallpapers read from a still page of Braille glyphs. Windows and a fast GPU: on a slow one the page shows as coloured dots, so set it back to `off`. `hd` plays the sharper 1920 x 1140 picture of a wallpaper converted with `--hd on`, in a window of about 1200 x 750 or more, and is `on` for the others. `on` plays the usual picture, in about 1100 x 700 or more; a wallpaper made before this needs `repack.mjs` (in the converter's `scripts/`) once. In a smaller window only a flat colour shows until the window is made larger |
+| `live.page` | on, hd, off | off | live wallpapers read from a still page of Braille glyphs. Windows and a fast GPU: on a slow one the page shows as coloured dots, so set it back to `off`. `hd` plays the sharper 1920 x 1140 picture of a wallpaper that has one (the converter makes it on Windows unless told `--hd off`), in a window of about 1200 x 750 or more, and is `on` for the others. `on` plays the usual picture, in about 1100 x 700 or more; a wallpaper made before this needs `repack.mjs` (in the converter's `scripts/`) once. In a smaller window only a flat colour shows until the window is made larger |
 | `reactions` | on, off | on | composer glow while a tool runs, shake on errors, edge glow while waiting |
 
 Shortcuts: `/prism glass`, `blur`, `panels`, `dim`, `fit` and `every` set `panels.tint`, `panels.blur`,
@@ -177,7 +177,7 @@ The full format, with stylesheets and the attributes they can react to, is in
 
 Ask Claude to "make this a live wallpaper" with a video (or a picture). The `make-live-wallpaper` skill runs a
 converter in stages (probe, keyframe, loop, motion, layers, light, encode, theme), shows you a report with pictures
-after each one so a wrong loop or motion can be fixed before the encode, and installs the result when you say so. It
+after each one so a wrong loop or motion can be fixed before the encode, and, when you say so, installs the result as your default theme. It
 needs Node 22+ and ffmpeg. The stages can also be run by hand; see
 [skills/make-live-wallpaper/SKILL.md](skills/make-live-wallpaper/SKILL.md) and the top of its `scripts/pipeline.mjs`.
 What goes wrong and why (GPU cost, redraws, restarts): [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
