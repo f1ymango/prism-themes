@@ -22,6 +22,8 @@ export type Theme = {
   /** a picture, video or folder from the person's themes folder (path resolved by the host) */
   media?: { path: string; fit: 'cover' | 'contain'; dim: number; interval: number }
   panels?: Panels
+  /** colour of the glass side panels on the official route, #rrggbb; else the dark background */
+  panelColor?: string
   status?: Status
   tokens?: Record<string, string>
   /** the theme's own stylesheet, already checked */

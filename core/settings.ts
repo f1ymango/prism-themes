@@ -24,7 +24,7 @@ export const SETTINGS: SettingDef[] = [
   { key: 'panels.blur', spec: { type: 'number', min: 0, max: 40, unit: 'px' }, fallback: 14,
     help: 'blur behind glass panels (0 is crisp)' },
   { key: 'panels.color', spec: { type: 'color' },
-    help: 'colour of the glass panels (unset: the theme\'s dark background); keep it dark in dark mode, or the app makes the panels solid' },
+    help: 'colour of the glass panels (unset: the theme\'s own); keep it dark in dark mode, or the app makes the panels solid' },
   { key: 'composer.tint', spec: { type: 'number', min: 0, max: 0.9 }, fallback: 0.6,
     help: 'how strongly the box you type in is tinted over a background' },
   { key: 'composer.blur', spec: { type: 'number', min: 0, max: 40, unit: 'px' }, fallback: 10,
