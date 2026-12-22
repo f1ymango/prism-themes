@@ -1,6 +1,6 @@
 {
   "name": "prism-themes",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "Themes for Claude Desktop: palettes, backgrounds and live wallpapers, drawn through the official theme API",
   "license": "MIT",
   "types": "./types/index.d.ts"
