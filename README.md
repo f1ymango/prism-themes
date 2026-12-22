@@ -105,7 +105,7 @@ paints the colours and the backdrop.
 | Command | What it does |
 | --- | --- |
 | `/prism` | open or close the theme strip |
-| `/prism use <id>` | switch theme for this session |
+| `/prism use <id>` | switch theme, here and for every new session (a pick in the `/prism` strip does the same). Rules by folder or time of day still come first in new sessions |
 | `/prism bg <file>` | your own background: an SVG of at most 131,072 characters. It comes before the theme's own background and live wallpaper. For a picture or video, ask Claude to "make a live wallpaper" from it |
 | `/prism bg off` | back to the theme's own background |
 | `/prism motion off`, `/prism motion on` | a live wallpaper holds still on its picture, or moves again |
