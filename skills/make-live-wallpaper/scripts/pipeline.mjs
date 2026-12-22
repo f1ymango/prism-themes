@@ -5,12 +5,13 @@
 //   node pipeline.mjs run <dir> [--to <stage>] [--from <stage>] [options]
 //                                     run the stages that are not done or whose inputs changed (up to theme)
 //   node pipeline.mjs status <dir>    what each stage decided, and what to do next
-//   node pipeline.mjs install <dir> [--force]   copy the theme into ~/.claude/prism-themes (backs up what it replaces)
+//   node pipeline.mjs install <dir> [--force] [--default on|off]   copy the theme into ~/.claude/prism-themes (backs up
+//                                     what it replaces) and make it the default theme (--default off: leave the default)
 //
 // Options (remembered in <dir>/pipeline.json; changing one reruns the stages that use it and everything after):
 //   --name "<Theme name>"   --loop <seconds>|auto|whole   --max <seconds to read, 40>   --motion-words <n, 1008>
 //   --motion-v1 on|off      --quick on|off (encode fast with a fixed quantiser, for checking; off for the real thing)
-//   --hd on|off             (on: also encode the 1920 x 1140 keyframe, live/<id>-hd.svg, which /prism set live.page hd
+//   --hd on|off             (on, the default on Windows: also encode the 1920 x 1140 keyframe, live/<id>-hd.svg, which /prism set live.page hd
 //                            plays; about twice as long again. Windows and a fast GPU)
 //   --layers auto|off|mask  (auto: find parts that move over what is behind them; mask: use work/layers/mask.png as
 //                            painted by hand)
@@ -27,10 +28,11 @@ import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { writePNG } from './png.mjs'
+import { makeDefault } from './rules.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const STAGES = ['probe', 'keyframe', 'frames', 'loop', 'motion', 'layers', 'light', 'encode', 'theme']
-const DEFAULTS = { name: null, loop: 'auto', max: 40, 'motion-words': 1008, 'motion-v1': 'off', layers: 'auto', light: 'auto', quick: 'off', hd: 'off' }
+const DEFAULTS = { name: null, loop: 'auto', max: 40, 'motion-words': 1008, 'motion-v1': 'off', layers: 'auto', light: 'auto', quick: 'off', hd: process.platform === 'win32' ? 'on' : 'off' } // only Windows plays the HD picture
 const MW = 320, MH = 190, FPS = 12, S = MW * MH
 const CROP = "crop='min(iw,ih*800/475)':'min(ih,iw*475/800)'"
 
@@ -329,12 +331,12 @@ function status(st, why) {
   }
   if (st.stages.install) lines.push(`  ${'install'.padEnd(9)} ${st.stages.install.status}: ${st.stages.install.summary?.[0] ?? st.stages.install.error ?? ''}`)
   const failed = STAGES.find(s => st.stages[s]?.status === 'failed'), todo = STAGES.find(s => !st.stages[s] || st.stages[s].fp !== fingerprint(st, s))
-  const next = failed ? `fix what the ${failed} stage says (REPORT.md), then: node pipeline.mjs run ${st.dir}` : todo ? `node pipeline.mjs run ${st.dir}` : st.stages.install?.status === 'done' ? `in Claude Desktop: quit fully, restart, then /prism use ${st.id}` : `check REPORT.md, then: node pipeline.mjs install ${st.dir}`
+  const next = failed ? `fix what the ${failed} stage says (REPORT.md), then: node pipeline.mjs run ${st.dir}` : todo ? `node pipeline.mjs run ${st.dir}` : st.stages.install?.status === 'done' ? `in Claude Desktop: /prism reload, then /prism use ${st.id}` : `check REPORT.md, then: node pipeline.mjs install ${st.dir}`
   console.log(`${why ?? 'status'} of ${st.dir}\n${lines.join('\n')}\nnext: ${next}`)
 }
 
 // --- install -----------------------------------------------------------------------------------------------------
-function install(st, force) {
+function install(st, force, asDefault) {
   if (STAGES.some(s => st.stages[s]?.status !== 'done' || st.stages[s].fp !== fingerprint(st, s))) throw new Problem('The theme is not finished yet.', `Run the stages first: node pipeline.mjs run ${st.dir}`)
   if (st.stages.encode.facts?.quick && !force) throw new Problem('This keyframe was encoded with --quick on (a check copy, visibly worse).', `Rerun with --quick off for the real one (node pipeline.mjs run ${st.dir} --quick off), or install it anyway with --force.`)
   const home = process.env.PRISM_HOME ?? join(homedir(), '.claude', 'prism-themes')
@@ -353,7 +355,18 @@ function install(st, force) {
     copyFileSync(join(st.dir, d, f), to)
   }
   const copied = files.filter(([d, f]) => !lines.includes(`${d}/${f} was already there, unchanged`)).map(([d, f]) => `${d}/${f}`)
-  return { summary: [copied.length ? `Copied into ${home}: ${copied.join(', ')}.` : `Nothing to copy: ${home} already has this theme.`, ...lines, `Now in Claude Desktop: Windows needs Transparency effects and Animation effects on (Settings); quit Desktop fully, start it again, and type /prism use ${st.id}.`] }
+  const def = asDefault ? setDefault(home, st.id, stamp) : `The default theme was left as it is (--default off).`
+  return { summary: [copied.length ? `Copied into ${home}: ${copied.join(', ')}.` : `Nothing to copy: ${home} already has this theme.`, ...lines, def, `Now in Claude Desktop: type /prism reload, then /prism use ${st.id}. Windows needs Transparency effects and Animation effects on (Settings).`, ...(existsSync(join(st.dir, 'live', `${st.id}-hd.svg`)) ? ['For the HD picture, once: /prism set live.page hd (needs a fast GPU; /prism set live.page off if it shows dots or a flat colour).'] : [])] }
+}
+/** the theme new sessions start with: rules.json, the old one kept beside it; a file that cannot be read is left alone */
+function setDefault(home, id, stamp) {
+  const p = join(home, 'rules.json'), old = existsSync(p) ? readFileSync(p, 'utf8') : undefined, r = makeDefault(old, id)
+  if (r.error) return `The default theme was not changed: ${r.error}. Fix it, then run install again.`
+  const first = r.others ? ' Your rules by folder or time of day still come first.' : ''
+  if (r.text === undefined) return `${id} was already the default theme.${first}`
+  if (old !== undefined) copyFileSync(p, `${p}.bak-${stamp}`)
+  writeFileSync(p, r.text)
+  return `${id} is now the default theme${r.was ? ` (it was ${r.was})` : ''}.${first}`
 }
 
 // --- main --------------------------------------------------------------------------------------------------------
@@ -405,8 +418,9 @@ async function main() {
   }
   if (cmd === 'status') { const st = load(resolve(pos[0] ?? '')); st.dir = resolve(pos[0]); status(st); return }
   if (cmd === 'install') {
+    if (flags.default !== undefined && !['on', 'off'].includes(flags.default)) throw new Problem('--default is on or off.', '')
     const st = load(resolve(pos[0] ?? '')); st.dir = resolve(pos[0])
-    try { st.stages.install = { status: 'done', at: new Date().toISOString(), ...install(st, flags.force === 'on') } }
+    try { st.stages.install = { status: 'done', at: new Date().toISOString(), ...install(st, flags.force === 'on', flags.default !== 'off') } }
     catch (e) { st.stages.install = { status: 'failed', error: e.message, hint: e.hint }; save(st.dir, st); writeReport(st); throw e }
     save(st.dir, st); writeReport(st)
     for (const l of st.stages.install.summary) console.log(l)
@@ -416,7 +430,7 @@ async function main() {
 }
 function setOptions(st) {
   for (const [k, v] of Object.entries(flags)) {
-    if (['out', 'to', 'from', 'force'].includes(k)) continue
+    if (['out', 'to', 'from', 'force', 'default'].includes(k)) continue
     if (!(k in DEFAULTS)) throw new Problem(`Unknown option --${k}.`, `Options: ${Object.keys(DEFAULTS).map(k => '--' + k).join(', ')}.`)
     if (k === 'loop' && !/^(auto|whole|\d+(\.\d+)?)$/.test(v)) throw new Problem(`--loop ${v} is not a loop length.`, 'Give seconds (e.g. 8 or 7.5), auto, or whole.')
     if ((k === 'max' || k === 'motion-words') && !(+v > 0)) throw new Problem(`--${k} needs a positive number.`, '')
