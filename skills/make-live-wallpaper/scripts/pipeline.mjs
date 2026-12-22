@@ -244,8 +244,10 @@ const run = {
     const m = out.match(/decode mismatches (\d+), PSNR ([\d.]+) dB/)
     if (!m) throw new Problem('The encoder finished without its final check line.', 'See logs/encode.log.')
     if (+m[1] !== 0) throw new Problem(`The encoded keyframe does not decode exactly (${m[1]} mismatches): the file would draw wrongly.`, 'This is a codec bug, not something an option fixes. Keep logs/encode.log and work/ for whoever looks at it.')
-    const p = readFileSync(pngP + '.rgb'), t = new Uint8Array(640 * 380 * 3)
-    for (let y = 0; y < 380; y++) for (let x = 0; x < 640; x++) for (let c = 0; c < 3; c++) t[(y * 640 + x) * 3 + c] = p[((y * 3) * 1920 + x * 3) * 3 + c]
+    // the encoder writes the decoded picture at the codec's own size, not the keyframe's 1920 x 1140
+    const DW = 1280, DH = 760, p = readFileSync(pngP + '.rgb'), t = new Uint8Array(640 * 380 * 3)
+    if (p.length !== DW * DH * 3) throw new Problem(`The decoded picture is ${p.length} bytes, not ${DW} x ${DH} RGB.`, 'ka2-enc.mjs and pipeline.mjs disagree on the picture size: use both from the same Prism version.')
+    for (let y = 0; y < 380; y++) for (let x = 0; x < 640; x++) for (let c = 0; c < 3; c++) t[(y * 640 + x) * 3 + c] = p[((y * 2) * DW + x * 2) * 3 + c]
     writePNG(R(st, 'decoded.png'), 640, 380, t)
     return { summary: [`Encoded${quick ? ' quickly (--quick on: for checking only; run with --quick off for the real theme)' : ''}: ${(statSync(svgP).size / 1e6).toFixed(2)} MB, ${(+m[2]).toFixed(2)} dB against the keyframe, decodes exactly.`, 'decoded.png is what Desktop will show (full size: preview.png). Compare it with keyframe.png.'], images: ['decoded.png'], facts: { psnr: +m[2], quick } }
   },
@@ -325,10 +327,12 @@ function install(st, force) {
   if (STAGES.some(s => st.stages[s]?.status !== 'done' || st.stages[s].fp !== fingerprint(st, s))) throw new Problem('The theme is not finished yet.', `Run the stages first: node pipeline.mjs run ${st.dir}`)
   if (st.stages.encode.facts?.quick && !force) throw new Problem('This keyframe was encoded with --quick on (a check copy, visibly worse).', `Rerun with --quick off for the real one (node pipeline.mjs run ${st.dir} --quick off), or install it anyway with --force.`)
   const home = process.env.PRISM_HOME ?? join(homedir(), '.claude', 'prism-themes')
-  if (!existsSync(home)) throw new Problem(`Prism's folder ${home} does not exist yet.`, 'Install the prism-themes plugin in Claude Desktop and open /prism once (that makes the folder), then run install again.')
+  // on a new PC the folder is not there yet; make it, but only where Claude Code already keeps its own files
+  if (!existsSync(dirname(home))) throw new Problem(`${dirname(home)} does not exist, so there is nowhere to put Prism's folder.`, 'Install Claude Desktop and the prism-themes plugin first, then run install again.')
+  const fresh = !existsSync(home)
   const bgFile = JSON.parse(readFileSync(join(st.dir, 'themes', `${st.id}.json`), 'utf8')).background.file
   const files = [['live', `${st.id}-key.svg`], ['themes', `${st.id}.json`], ['themes', bgFile]]
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19), lines = []
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19), lines = fresh ? ["Made Prism's folder (the prism-themes plugin must be installed for the theme to show)"] : []
   for (const [d, f] of files) {
     mkdirSync(join(home, d), { recursive: true })
     const to = join(home, d, f)
