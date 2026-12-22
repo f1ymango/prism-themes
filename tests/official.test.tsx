@@ -12,6 +12,8 @@ const dusk = THEMES.find(t => t.id === 'dusk')!
 test('official route: Prism panel settings become the desktop app\'s own panel glass', async () => {
   expect(glassFor(dusk, {})).toEqual({ blur: 14, tint: dusk.palette.bg, opacity: 0.4 })
   expect(glassFor(dusk, { panelTint: 0.55, panelBlur: 0 })).toEqual({ blur: 0, tint: dusk.palette.bg, opacity: 0.55 })
+  expect(glassFor(dusk, { panelColor: '#2e3a4c' })).toEqual({ blur: 14, tint: '#2e3a4c', opacity: 0.4 })
+  expect(glassFor(dusk, { panels: 'clear', panelColor: '#2e3a4c' })).toEqual({ blur: 0, tint: '#2e3a4c', opacity: 0 })
   expect(glassFor(dusk, { panels: 'solid' })).toBe(false)
   expect(glassFor(dusk, { panels: 'clear' })).toEqual({ blur: 0, tint: dusk.palette.bg, opacity: 0 })
   expect(glassFor(dusk, { panelTint: 5, panelBlur: 99 })).toEqual({ blur: 40, tint: dusk.palette.bg, opacity: 0.9 })
@@ -95,4 +97,17 @@ test('official colours: the payload keeps the palette for the page and says it w
   expect(app.officialColors).toBe(true)
   expect(app.vars['cds-surface-0']).toBe(dusk.palette.bg) // the page drops it only while the app shows a mod palette
   expect(app.vars['prism-halo']).toBe(dusk.palette.bg)
+})
+
+test('/prism set panels.color reaches the desktop app as the glass tint, and reset gives the theme its own back', async ($, on) => {
+  const calls = await startWith($, on, () => ({ value: { isDrawn: true, requestId: 'backdrop' } }))
+  const run = async (args: string) => ((await $.command.run({ command: 'prism', args })) as { text?: string }).text ?? ''
+  const tint = () => (calls.at(-1) as { backdrop: { glass: { tint: string } } }).backdrop.glass.tint
+  await run('use dusk')
+  expect((await run('set panels.color #2E3A4C')).startsWith('panels.color: #2e3a4c.')).toBe(true)
+  expect(tint()).toBe('#2e3a4c')
+  expect((await run('set panels.color blue')).includes('a colour like #2e3a4c')).toBe(true)
+  expect(tint()).toBe('#2e3a4c')
+  await run('reset panels.color')
+  expect(tint()).toBe(dusk.palette.bg)
 })
