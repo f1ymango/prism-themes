@@ -37,6 +37,7 @@ import { deflateSync } from 'node:zlib'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { availableParallelism } from 'node:os'
 import { thumbWords } from './thumb.mjs'
+import { pageSvg } from './page.mjs'
 
 // Parallel: the search's trial encodes are split by tile row (64 luma rows with the chroma under them: prediction,
 // contexts and chroma-from-luma never cross one) over worker threads running this same file. Bit for bit the same
@@ -1251,6 +1252,8 @@ for (let i = 0; i < CELLS; i++) body += cell(i % 16, Math.floor(i / 16), Array.f
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90" preserveAspectRatio="none" shape-rendering="crispEdges">` +
   `<rect width="160" height="90" fill="${hex((mean[0] << 16) | (mean[1] << 8) | mean[2])}"/>${body}</svg>`
 writeFileSync(outPath, svg)
+// the same words as a still page (page.mjs), beside <id>-key.svg
+if (/-key\.svg$/.test(outPath)) writeFileSync(outPath.replace(/-key\.svg$/, '-page.svg'), pageSvg(Array.from(words), hex((mean[0] << 16) | (mean[1] << 8) | mean[2])))
 { const h = new Array(17).fill(0); enc.y.sbs.forEach(sb => { if (sb.part === 0) h[sb.b.mode] += 4; else sb.subs.forEach(b => h[b.mode]++) }); console.log('luma modes (8x8 units, 0..16): ' + h.join(' ')) }
 console.log('chroma modes (Co blocks, 0..8): ' + modeStats(enc) + `; luma 16x16 superblocks ${enc.y.n16} of 3840, chroma ${enc.c.n16} of 960, luma bits ${enc.y.bits.toFixed(0)}`)
 console.log(`s ${s.toFixed(4)}, stream ${bitsOut.length} of ${STREAM_BITS} bits, final tables ${tab.bytes.length} bytes, decode mismatches ${mism}, PSNR ${psnr.toFixed(2)} dB; ` +

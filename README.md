@@ -3,7 +3,7 @@
 Prism has two desktop integrations:
 
 - **[ChatGPT/Codex on Windows](platforms/chatgpt-windows/README.md):** local image and looping video wallpapers, with matching translucent panels, accent colour, font and corner shape. This engineering preview is verified in the Codex view of the `OpenAI.Codex` Windows app.
-- **Claude Desktop (on hiatus, see below):** colours, fonts, corner shapes, and picture, slideshow or video backgrounds for the Code tab. Themes can follow light/dark mode, inherit from each other, and switch by project folder or time of day.
+- **Claude Desktop (official route only, see below):** colours, gradient and SVG backgrounds, and live wallpapers for the Code tab. Themes can follow light/dark mode, inherit from each other, and switch by project folder or time of day.
 
 The integrations have different installation steps and theme formats. Wallpaper Engine `.mp4` files work in both.
 
@@ -15,17 +15,16 @@ the app through its React DevTools extension slot it builds on.
 > unfamiliar builds in an isolated profile; on Claude Desktop, Prism tells you when an update breaks part of it (see
 > [When an update breaks something](#when-an-update-breaks-something)).
 
-> **Claude Desktop integration on hiatus (November 2026).** Claude Desktop 6.28899 no longer loads the React
+> **The Claude Desktop extension is retired (November 2026).** Claude Desktop 6.28899 no longer loads the React
 > DevTools extension slot that Prism's page script used, and now loads only extensions that match the Chrome Web
 > Store's signed list. Video, picture and slideshow backgrounds, fonts, theme stylesheets, reactions and panel glass
 > no longer work on current versions. What remains is what Claude Code's official theme API draws: palette colours,
-> and gradient or small SVG backgrounds. Prism will not try to get around the new check. Development is paused until
-> a supported route exists; the Codex integration is unaffected.
+> and gradient or small SVG backgrounds. Prism will not try to get around the new check, and no longer offers to
+> install the extension; the Codex integration is unaffected.
 >
-> **Interim (0.10.x):** an experimental moving backdrop on the official route. The picture is one SVG made from a
-> wallpaper, and a GPU shader replays the motion measured from its video. It is a temporary measure while other routes
-> are tested, not a replacement for video backgrounds. It needs a picture generated on your own machine, and the tool
-> that makes one isn't included yet, so for now it does nothing on other setups.
+> **Live wallpapers** give a moving backdrop on the official route. The picture is one SVG made from a wallpaper on
+> your own machine, and a GPU shader replays the motion measured from its video. It is not video playback. See
+> [Live wallpapers](#live-wallpapers).
 
 ## Claude Desktop demos
 
@@ -80,13 +79,11 @@ with `f1ymango/prism-themes`, then Add plugin.
 Then, in a Code session in Claude Desktop:
 
 1. Type `/prism`. A strip opens above the prompt.
-2. For full themes, press **Install extension**, then quit Claude Desktop fully (Windows: also from the system
-   tray; macOS: Cmd+Q) and open it again.
-3. Pick a theme. **Claude** returns to the app's own look.
+2. Pick a theme. **Claude** returns to the app's own look.
 
 ## How it draws
 
-| | Official route | Extension (optional) |
+| | Official route | Extension (retired: only where already installed on a Claude Desktop before 6.28899) |
 | --- | --- | --- |
 | How | Claude Code's own theme API, `$.theme.set`, the same route as Anthropic's `theme-examples` plugin | a content script in the app's React DevTools extension slot, loaded when `REACT_PROFILE=1` |
 | What | the theme's colours, gradient backgrounds and SVG backgrounds up to 128 KB, the app's own panel glass (from `panels.style`, `panels.tint` and `panels.blur`), and the light or dark hint | fonts, corners, stylesheets, reactions; picture, slideshow and video backgrounds; colours where the official route can't paint them |
@@ -109,7 +106,7 @@ paints the colours and the backdrop.
 | --- | --- |
 | `/prism` | open or close the theme strip |
 | `/prism use <id>` | switch theme for this session |
-| `/prism bg <file or folder>` | your own background: a picture, an animated SVG, a video, a folder of pictures (a slideshow), or a folder holding one video (a Wallpaper Engine wallpaper) |
+| `/prism bg <file>` | your own background: an SVG of at most 131,072 characters. It comes before the theme's own background and live wallpaper. For a picture or video, ask Claude to "make a live wallpaper" from it |
 | `/prism bg off` | back to the theme's own background |
 | `/prism motion off`, `/prism motion on` | a live wallpaper holds still on its picture, or moves again |
 | `/prism set` | list every adjustable part, its value and its range (see below) |
@@ -140,6 +137,7 @@ They apply on top of whichever theme is on, and stay when you switch themes.
 | `background.fit` | cover, contain | the theme's | fill the window, or show the whole picture |
 | `background.interval` | 5–3600 s | the theme's | seconds per picture in a slideshow |
 | `text.halo` | 0–20 px | 8 | glow around text over a background (0 turns it off) |
+| `live.page` | on, off | off | live wallpapers read from a still page of Braille glyphs. Windows, a fast GPU, and a window of about 1100 x 700 or more. A wallpaper made before this needs `repack.mjs` (in the converter's `scripts/`) once |
 | `reactions` | on, off | on | composer glow while a tool runs, shake on errors, edge glow while waiting |
 
 Shortcuts: `/prism glass`, `blur`, `panels`, `dim`, `fit` and `every` set `panels.tint`, `panels.blur`,
@@ -235,7 +233,7 @@ prism-themes`). Your themes folder stays.
 
 - The Terminal and Browser panes keep their own backgrounds: the terminal paints on a canvas, and the browser pane
   is a separate web page.
-- The official backdrop is not drawn by every Claude Desktop version; until it is, backgrounds need the extension.
+- The official backdrop draws vector art only: a picture or video file has to be made into a live wallpaper first.
 - If an update stops the mod from loading at all, Prism cannot report it: Claude Code lists the plugin error itself.
 - Windows and macOS only.
 - Live wallpapers: see [KNOWN-ISSUES.md](KNOWN-ISSUES.md).

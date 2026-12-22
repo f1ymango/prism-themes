@@ -20,7 +20,7 @@ import type { Settings } from '../core/settings'
 import { THEMES } from '../core/themes'
 import type { ColorsState, Custom, Found, LibraryInfo, Tier1, Tier2 } from '../types'
 import {
-  discover, ensureAssets, importV1, inspectBackground, install, loadLibrary, nextPulseN, providerFor, readPayloadId,
+  discover, ensureAssets, importV1, inspectBackground, loadLibrary, nextPulseN, providerFor, readPayloadId,
   listRemoved, ownThemeId, prismHome, removeEvent, removeTheme, restoreTheme, slotOf, sweepEvents, syncInstall, tier2Of, uninstall, VERSION, writeEvent,
   writeHealth, writePayload,
 } from './host'
@@ -143,7 +143,13 @@ function scheduleRemount($: EngineInterface, id: string, ms: number, why: string
   })
 }
 const startLine = (e:{ at: number; text: string; n: number }) => `+${(e.at / 1000).toFixed(1)}s ${e.text}${e.n > 1 ? ` (x${e.n})` : ''}`
-let liveScene: { scene: string; source: string; id: string; native: boolean; generic: boolean; key: boolean } | undefined
+/** The flat colour a still page (<id>-page.svg) carries in its <desc>, 0-1 a channel. */
+type PageColour = { red: number; green: number; blue: number }
+const pageColour = (source: string): PageColour | undefined => {
+  const m = /<desc>#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})<\/desc>/.exec(source)
+  return m ? { red: parseInt(m[1]!, 16) / 255, green: parseInt(m[2]!, 16) / 255, blue: parseInt(m[3]!, 16) / 255 } : undefined
+}
+let liveScene: { scene: string; source: string; id: string; native: boolean; generic: boolean; key: boolean; page?: PageColour } | undefined
 /** /prism native on|off: play the live wallpaper from <id>-native.svg, an Svg that moves by itself (no shader). */
 let native = false
 /** /prism livedebug on|off: the live player (hooks/live.ts) draws what it reads from the data strip on top. */
@@ -182,10 +188,16 @@ function probeSvg(n: number): string {
  * data, played by hooks/live-key.ts); else <id>-live.svg (picture + its motion in a data strip, hooks/live.ts); else
  * <id>.svg for a theme with its own motion module. The last three work for any theme.
  */
-async function findLive($: EngineInterface, id: string): Promise<{ source: string; generic: boolean; key?: boolean } | undefined> {
+async function findLive($: EngineInterface, id: string): Promise<{ source: string; generic: boolean; key?: boolean; page?: PageColour } | undefined> {
   if (native) {
     const own = LIVE_THEMES.has(id) ? await loadLive($, id, true) : undefined
     return own ? { source: own, generic: false } : undefined
+  }
+  // the still page of the same keyframe, when asked for (/prism set live.page on); its dots are Windows' own font
+  if (discovery.os === 'windows' && choice(await loadSettings($), 'live.page') === 'on') {
+    const source = await loadLive($, `${id}-page`)
+    const page = source && pageColour(source)
+    if (source && page) return { source, generic: true, key: true, page }
   }
   const key = await loadLive($, `${id}-key`)
   if (key) return { source: key, generic: true, key: true }
@@ -209,6 +221,15 @@ let manual = false
 let ruleTimer: unknown
 /** Stops a $.clock timer: a Timer with cancel() now; a stop function before Claude Code 2.1.321. */
 const stopTimer = (t: unknown) => { if (typeof t === 'function') t(); else (t as { cancel?: () => void } | undefined)?.cancel?.() }
+/**
+ * The SVG of a background the desktop app can draw itself (one Svg of at most OFFICIAL_SVG_MAX characters), else
+ * undefined. The limit is in characters, so the text is counted, not the file's bytes.
+ */
+async function officialSource($: EngineInterface, bg: CustomBackground | undefined): Promise<string | undefined> {
+  if (bg?.provider !== 'svg' || bg.files.length !== 1) return undefined
+  const source = await $.fs.read(bg.files[0]!.path).catch(() => undefined)
+  return typeof source === 'string' && source.length <= OFFICIAL_SVG_MAX ? source : undefined
+}
 const mediaCache = new Map<string, { key: string; bg?: CustomBackground; error?: string }>()
 
 const allThemes = (): Theme[] => [...THEMES.map(t => ({ ...t, source: 'builtin' as const })), ...library.themes]
@@ -434,11 +455,15 @@ async function applyTheme($: EngineInterface, id: string) {
   // The official route first (core/official.ts): a gradient, or a picture background that is one SVG, is drawn by the
   // desktop app itself, with its own panel glass. Optional: when it fails or nothing draws it, the extension draws
   // the background, so a failure here is a note, not an error.
-  const bg = (await loadCustom($)) ?? (await themeMedia($, t))
-  officialSvg = undefined
-  liveScene = undefined
+  // Your own background (/prism bg) comes first, then the theme's live wallpaper, its own SVG, its gradient. One the
+  // app cannot draw (a picture or video kept from when the extension worked) does not hide the theme's.
+  const own = await officialSource($, await loadCustom($))
+  // What the Backdrop hook draws is worked out here and swapped in at once, just before the set: a render that comes
+  // while files are being read still finds the scene on screen.
+  let nextSvg: typeof officialSvg
+  let nextLive: typeof liveScene
   let scene: string | undefined
-  const live = !channel && !probeCells && !census && t ? await findLive($, t.id) : undefined
+  const live = !channel && !probeCells && !census && !own && t ? await findLive($, t.id) : undefined
   if (channel) {
     scene = CHANNEL_SCENE
     channelDrawn = channelProbe(channel.kind, channel.step)
@@ -448,21 +473,23 @@ async function applyTheme($: EngineInterface, id: string) {
     scene = PROBE_SCENE
   } else if (t && live) {
     scene = sceneName(native ? 'native' : 'live', liveRedraw ? `${t.id}-r${liveRedraw}` : t.id)
-    liveScene = { scene, source: live.source, id: t.id, native, generic: live.generic, key: live.key === true }
-  } else if (bg?.provider === 'svg' && bg.files.length === 1 && bg.files[0]!.size <= OFFICIAL_SVG_MAX) {
-    const source = await $.fs.read(bg.files[0]!.path).catch(() => undefined)
-    if (typeof source === 'string') {
+    nextLive = { scene, source: live.source, id: t.id, native, generic: live.generic, key: live.key === true, page: live.page }
+  } else {
+    const source = own ?? (await officialSource($, await themeMedia($, t)))
+    if (source) {
       scene = sceneName('svg', t?.id ?? 'claude')
-      officialSvg = { scene, source }
+      nextSvg = { scene, source }
+    } else if (t?.background) {
+      scene = sceneName('gradient', t.id)
     }
-  } else if (!bg && t?.background) {
-    scene = sceneName('gradient', t.id)
   }
   // the theme's palette as the desktop app's own colours (2.1.324+); a palette Desktop would refuse stays with the page
   colorsSent = false
   const colors = t && colorsTaken !== false ? await guard($, 'colors', async () => officialColors(t), 'note') : undefined
+  const s = await loadSettings($)
+  officialSvg = nextSvg
+  liveScene = nextLive
   if (scene || colors) {
-    const s = await loadSettings($)
     const glass = glassFor(t, { panels: choice(s, 'panels.style') as Panels | undefined, panelTint: num(s, 'panels.tint'), panelBlur: num(s, 'panels.blur'), panelColor: choice(s, 'panels.color') })
     const res = await guard($, 'backdrop', () => setOfficialLook($, { colors, scene, glass, scheme: schemeFor(t) }), 'note')
     if (liveScene) startNote($, `backdrop ${scene}: ${!res ? 'failed' : res.isDrawn ? 'drawn' : `not drawn (${res.reason ?? '?'})`}`)
@@ -483,7 +510,7 @@ async function applyTheme($: EngineInterface, id: string) {
   }
   const t2 = await read($, tier2)
   if (tier2Ready(t2)) await writePayload($, t2.slot, await payloadFor($, t ? t.id : 'claude', t2.slot))
-  const effective = (choice(await loadSettings($), 'panels.style') as Panels | undefined) ?? t?.panels ?? 'glass'
+  const effective = (choice(s, 'panels.style') as Panels | undefined) ?? t?.panels ?? 'glass'
   await update($, panels, () => effective)
   $.ui.status(statusOf(t, 'idle'))
 }
@@ -515,20 +542,6 @@ async function runBusy($: EngineInterface, work: () => Promise<void>) {
   } finally {
     await update($, isBusy, () => false)
   }
-}
-
-async function onInstall($: EngineInterface) {
-  await runBusy($, async () => {
-    const done = await guard($, 'install', async () => {
-      await refresh($)
-      const out = await install($, discovery, {})
-      $.ui.toast(out.message)
-      await refresh($)
-      if (out.ok) await applyTheme($, await read($, current)) // write the real payload now that the slot is ours
-      return true
-    })
-    if (!done) $.ui.toast(`Prism couldn't install the extension: ${failure('install')}. /prism doctor`)
-  })
 }
 
 async function onRemove($: EngineInterface) {
@@ -624,11 +637,13 @@ async function setting($: EngineInterface, args: string): Promise<string> {
       await applyTheme($, await read($, current))
       $.ui.invalidate('ui.render')
       if (!channel || !channelDrawn) return "Channel probe off: the theme's own background is back."
-      const smil = channel.kind === 'smil'
+      const how = channel.kind === 'braille'
+        ? ', a square a dot. The two bars under the strip: the faintest dot that should be there (white) and the brightest place that should be empty (orange); the black line between them is the threshold'
+        : channel.kind === 'smil'
         ? ' (grey = not seen yet, magenta = read two different ways); the strip shows how many have arrived'
         : ''
       return `Channel probe on. ${channelDrawn.summary}.
-Top strip: green = every bit exact, red = some failed (white bar ~ how many, log scale); below, each item green or red${smil}.
+Top strip: green = every bit exact, red = some failed (white bar ~ how many, log scale); below, each item green or red${how}.
 For comparison: ${cellsRate()}. /prism channel off ends it.`
     }
     case 'census': {
@@ -694,6 +709,16 @@ ${CENSUS_LEGEND}
       if (got.error) return got.error
       const provider = providerFor(got.files)
       if (!provider) return 'Those files cannot be shown together.'
+      // the extension, where an older Claude Desktop still loads it, draws every kind; the app itself only an SVG
+      if (!tier2Ready(await read($, tier2))) {
+        if (provider !== 'svg') {
+          return "Claude Desktop's backdrop draws vector art only, so it can't show a picture or video file. " +
+            'Ask Claude to "make a live wallpaper" from it, or give /prism bg an SVG. Nothing was changed.'
+        }
+        if (!(await officialSource($, { files: got.files, provider, interval: 0, fit: 'cover', dim: 0 }))) {
+          return `That SVG can't be read or is longer than the ${OFFICIAL_SVG_MAX.toLocaleString('en-US')} characters Claude Desktop draws. Nothing was changed.`
+        }
+      }
       next = { files: got.files, provider, interval: bg?.interval ?? 60, fit: bg?.fit ?? 'cover', dim: bg?.dim ?? 0.25 }
       if (got.skipped.length) $.ui.log(`prism-themes: skipped ${got.skipped.length}: ${got.skipped.slice(0, 5).join('; ')}`)
       break
@@ -780,9 +805,7 @@ ${CENSUS_LEGEND}
   else await $.store.delete('background')
   await showCustom($, next)
   await applyTheme($, await read($, current))
-  const t2 = await read($, tier2)
-  const note = tier2Ready(t2) ? '' : ' It shows once the extension is installed (/prism → Install extension).'
-  return next ? `Background: ${next.provider}, ${next.files.length} file(s), fit ${next.fit}, dim ${next.dim}.${note}` : 'Background removed.'
+  return next ? `Background: ${next.provider}, ${next.files.length} file(s), fit ${next.fit}, dim ${next.dim}.` : 'Background removed.'
 }
 
 /** C5: tell this session's window what Claude is doing. Never blocks or fails the event it rides on. */
@@ -811,9 +834,9 @@ const tier1Text = (t: Tier1 | null) =>
 
 const TIER2_TEXT: Record<Tier2['state'], string> = {
   unsupported: 'not supported on this system',
-  missing: 'not installed',
+  missing: 'not installed (Claude Desktop 6.28899 and later do not load it)',
   restart: 'installed, waiting for a full restart of Claude Desktop',
-  active: 'active',
+  active: 'installed (Claude Desktop 6.28899 and later do not load it; you can remove it)',
 }
 
 const customText = (c: Custom | null) =>
@@ -932,6 +955,7 @@ export const register: Register = on => {
         case 'bars-fine': return <Shader module="./channel-bars-fine.ts"><Svg source={d.svg} alt={alt} /></Shader>
         case 'dash': return <Shader module="./channel-dash.ts"><Svg source={d.svg} alt={alt} /></Shader>
         case 'palette': return <Shader module="./channel-palette.ts" values={d.values}><Svg source={d.svg} alt={alt} /></Shader>
+        case 'braille': return <Shader module="./channel-braille.ts"><Svg source={d.svg} alt={alt} /></Shader>
         case 'smil': return <Shader module="./channel-smil.ts" values={d.values}><Svg source={d.svg} alt={alt} /></Shader>
       }
     }
@@ -953,6 +977,14 @@ export const register: Register = on => {
       startNote($, `render ${scene}: ${'Shader' in els ? 'Shader offered' : 'no Shader'}`)
       const alt = 'Your background, moving as its video does'
       if (liveScene.native) return <Svg source={liveSource(liveScene.source)} alt={alt} />
+      if (liveScene.page) {
+        const c = liveScene.page
+        const hex = (['red', 'green', 'blue'] as const).map(k => Math.round(c[k] * 255).toString(16).padStart(2, '0')).join('')
+        // with no shader the page would show as dots: its flat colour instead
+        if (!('Shader' in els)) return <Svg source={`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 9" preserveAspectRatio="none"><rect width="16" height="9" fill="#${hex}"/></svg>`} alt="Your background" />
+        const { Shader } = els
+        return <Shader module="./live-page.ts" values={{ debug: liveDebug ? 1 : 0, hold: motionOff ? 1 : 0, ...c }}><Svg source={liveSource(liveScene.source)} alt={alt} /></Shader>
+      }
       if ('Shader' in els && liveScene.key) {
         const { Shader } = els
         return <Shader module="./live-key.ts" values={{ debug: liveDebug ? 1 : 0, hold: motionOff ? 1 : 0 }}><Svg source={liveSource(liveScene.source)} alt={alt} /></Shader>
@@ -987,7 +1019,9 @@ export const register: Register = on => {
     const worn = themeById(now)
     const st = t2?.state ?? 'unsupported'
     const needs = (c || worn?.background || worn?.media) && !t1?.isDrawn && st !== 'active'
-      ? `${c ? 'Your background' : `${worn!.name}'s background`} needs the extension (or a Claude Desktop with the backdrop layer).` : undefined
+      ? `${c ? 'Your background' : `${worn!.name}'s background`} can't be drawn: ${c ? c.provider !== 'svg' : !worn!.background
+        ? 'Claude Desktop draws vector art only. Ask Claude to "make a live wallpaper" from it.'
+        : 'it needs a Claude Desktop with the backdrop layer.'}` : undefined
     const row = (title: string, items: { id: string; name: string }[]) => (
       <Box key={`row-${title}`} flexDirection="column">
         <Text dimColor>{title}</Text>
@@ -1009,19 +1043,15 @@ export const register: Register = on => {
           </Text>
           <Box flexDirection="row" gap={1}>
             {c ? <Button key="bg-off" label="Clear background" dimColor onPress={() => setting($, 'bg off').then(m => $.ui.toast(m))} /> : null}
-            {st === 'missing'
-              ? <Button key="install" label={busy ? 'Installing…' : 'Install extension'} variant="primary" onPress={() => onInstall($)} />
-              : st === 'restart' || st === 'active'
-                ? <Button key="remove" label={busy ? 'Removing…' : 'Remove extension'} dimColor onPress={() => onRemove($)} />
-                : null}
+            {st === 'restart' || st === 'active'
+              ? <Button key="remove" label={busy ? 'Removing…' : 'Remove extension'} dimColor onPress={() => onRemove($)} />
+              : null}
             <Button key="close" role="dismiss" label="Close" onPress={() => update($, isOpen, () => false)} />
           </Box>
         </Box>
         <Box flexDirection="column">
           {broken ? <Text color="error">{broken}</Text> : null}
-          <Text dimColor>{`Backdrop (official API): ${(c || worn?.media) && !officialSvg
-            ? 'not used: picture and video backgrounds are drawn by the extension (an SVG goes the official way)'
-            : tier1Text(t1)}`}</Text>
+          <Text dimColor>{`Backdrop (official API): ${tier1Text(t1)}`}</Text>
           <Text dimColor>{`Extension: ${TIER2_TEXT[st]}`}</Text>
           <Text dimColor>{`Background: ${customText(c)}`}</Text>
           <Text dimColor>{`Adjusted: ${changedSummary(await loadSettings($)) || 'nothing yet'} (/prism set lists every setting)`}</Text>
