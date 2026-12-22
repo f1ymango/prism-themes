@@ -11,11 +11,13 @@ import type { Checked, CustomBackground } from '../core/media'
 import { safeCss } from '../core/resolve'
 import type { Payload, Theme } from '../core/resolve'
 import { convertV1Css, finalize, fromV1, parseRules, parseTheme } from '../core/schema'
+// @ts-expect-error a plain script it shares with the wallpaper converter, with no types
+import { makeDefault } from '../skills/make-live-wallpaper/scripts/rules.mjs'
 import { idFor, infoOf, planRemove, removedEntries, removedName } from '../core/removal'
 import type { ThemeFileInfo } from '../core/removal'
 import type { Draft, Rule } from '../core/schema'
 
-export const VERSION = '0.12.2'
+export const VERSION = '0.12.3'
 export type Tier2State = 'unsupported' | 'missing' | 'restart' | 'active'
 export type Tier2 = { state: Tier2State; slot?: string }
 
@@ -320,6 +322,22 @@ export { providerFor }
 export async function prismHome($: EngineInterface) {
   const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
   return home ? join(home, '.claude', 'prism-themes') : undefined
+}
+
+/**
+ * Makes a theme the one new sessions start with: the rule without a condition in rules.json (added last when there is
+ * none). Rules by folder or time of day stay and still come first (`others`). A file that cannot be read as rules is
+ * left alone, with the reason in `error`.
+ */
+export async function setDefaultTheme($: EngineInterface, id: string): Promise<{ rules?: Rule[]; others?: boolean; error?: string }> {
+  const home = await prismHome($)
+  if (!home) return { error: 'no home folder found' }
+  const path = join(home, 'rules.json')
+  const old = (await $.fs.exists(path)) ? await readText($, path) : undefined
+  const next = makeDefault(old, id) as { text?: string; others?: boolean; error?: string }
+  if (next.error) return { error: next.error }
+  if (next.text !== undefined) await $.fs.write(path, next.text)
+  return { rules: parseRules(JSON.parse(next.text ?? old ?? '[]')).rules, others: next.others }
 }
 
 export type Problem = { file: string; errors: string[]; warnings: string[] }

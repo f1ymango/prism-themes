@@ -79,7 +79,7 @@ wallpaper, add `--default off`.
 The theme brings its own side panel colour. If the person set `panels.color` themselves, theirs covers it until
 `/prism reset panels.color`.
 
-Then the person types `/prism reload` (Prism finds a new theme only after it) and `/prism use <id>`, and on Windows has
+Then the person types `/prism reload` (Prism finds a new theme only after it) and `/prism use <id>` (a pick there also becomes the default), and on Windows has
 Transparency effects and Animation effects on (Settings). The sharp picture draws a few seconds after a
 blurred preview; after a quick restart it can take up to about 5 minutes (Desktop pauses wallpapers after an
 unclean stop). If it still looks wrong, `/prism startlog` shows what happened at start-up. While visible, a live
