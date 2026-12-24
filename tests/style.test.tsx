@@ -1,13 +1,13 @@
 import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
-import type { ThemeResult } from 'claude-code'
+import type { ThemeResult, ThemeStyle } from 'claude-code'
 import { BESIDE_PROMPT, prism } from './kit'
 
 import { contrast, rgb } from '../core/palette'
 import { finalize, parseTheme } from '../core/schema'
 import type { Draft } from '../core/schema'
 import { resetCas, updateStore } from '../core/store'
-import { deriveStyle, genericFont, mergeStyle, messageTokens, parseStyle } from '../core/style'
+import { deriveStyle, genericFont, genericFontsOnly, mergeStyle, messageTokens, parseStyle } from '../core/style'
 import { THEMES } from '../core/themes'
 
 const dusk = THEMES.find(t => t.id === 'dusk')!
@@ -88,7 +88,7 @@ test('style: a theme file is checked against the ranges Desktop takes, and warne
     Footer: {},
   }, bad)).toBe(undefined)
   expect(bad.errors).toEqual([
-    'style.Text.fontFamily: one of sans, serif, mono, code, cursive',
+    'style.Text.fontFamily: one of sans, serif, mono, code, cursive, or a list of up to 7 font names that ends with one of them',
     'style.Text.fontSize: a number from 11 to 28',
     'style.UserMessage.colour: not a UserMessage setting (color, fontFamily, fontSize, fontWeight, italic, letterSpacing, lineHeight, backgroundColor, fill, radius, borderColor, borderWidth, shadow, padding, paddingX, paddingY, paddingTop, paddingRight, paddingBottom, paddingLeft, rotate)',
     'style.UserMessage.rotate: a number from -3 to 3',
@@ -101,6 +101,34 @@ test('style: a theme file is checked against the ranges Desktop takes, and warne
     'style.UserMessage: its text is under 3:1 on its backgroundColor, so the app draws this rule in its own colours',
     'style.AssistantMessage.color: over a backdrop it draws only on an opaque fill; give backgroundColor too',
   ])
+})
+
+test('style: named fonts end with a generic one, tool rows take the generic alone, and older engines get that', () => {
+  const c = { errors: [] as string[], warnings: [] as string[] }
+  const style = parseStyle({ Text: { fontFamily: ['Bahnschrift', 'Segoe UI', 'sans'], fontSize: 15 }, ToolUse: { fontFamily: 'mono' } }, c)
+  expect(c.errors).toEqual([])
+  expect(genericFontsOnly(style as ThemeStyle)).toEqual({ Text: { fontFamily: ['sans'], fontSize: 15 }, ToolUse: { fontFamily: ['mono'] } })
+  expect(genericFontsOnly({ Text: { fontFamily: ['sans'] } })).toBe(undefined)
+  for (const [part, fontFamily] of [['Text', ['Bahnschrift']], ['Text', ['a;b', 'sans']], ['Text', [...'abcdefgh', 'sans']], ['ToolUse', ['Consolas', 'mono']]] as const) {
+    const bad = { errors: [] as string[], warnings: [] as string[] }
+    parseStyle({ [part]: { fontFamily } }, bad)
+    expect(bad.errors.length).toBe(1)
+  }
+})
+
+test('style: a see-through fill warns only when its text could fall under 3:1 on some backdrop', () => {
+  const warned = (backgroundColor: string, color: string) => {
+    const c = { errors: [] as string[], warnings: [] as string[] }
+    parseStyle({ UserMessage: { backgroundColor, color } }, c)
+    expect(c.errors).toEqual([])
+    return c.warnings.length > 0
+  }
+  expect(warned('rgba(20, 26, 12, 0.62)', '#eef2e4')).toBe(false)
+  expect(warned('#141a0c9e', '#eef2e4')).toBe(false)
+  expect(warned('rgba(20, 26, 12, 0.45)', '#eef2e4')).toBe(true)
+  expect(warned('rgba(244, 246, 238, 0.6)', '#1f231d')).toBe(false)
+  expect(warned('rgba(244, 246, 238, 0.3)', '#1f231d')).toBe(true)
+  expect(warned('transparent', '#eef2e4')).toBe(true)
 })
 
 test('style: schema 2 carries style through extends, and false turns it off', () => {
@@ -118,7 +146,7 @@ test('style: schema 2 carries style through extends, and false turns it off', ()
 
 /** Starts Prism against a mocked engine whose theme.set answers with `answer`; returns the calls it saw. */
 async function startWith($: Parameters<TestBody>[0], on: Parameters<TestBody>[1],
-  answer: (args: Record<string, unknown>) => { deny: string } | { value: ThemeResult }, version = '2.1.345') {
+  answer: (args: Record<string, unknown>) => { deny: string } | { value: ThemeResult }, version = '2.1.345', theme?: { id: string }) {
   const calls: Record<string, unknown>[] = []
   on('command.register', () => ({ value: { command: 'prism' } }))
   on('session.version', () => ({ value: { version, base: version } }))
@@ -130,7 +158,15 @@ async function startWith($: Parameters<TestBody>[0], on: Parameters<TestBody>[1]
   const stored = new Map<string, unknown>()
   on('store.get', (_, e) => ({ value: stored.get(e.key) }))
   on('store.set', (_, e) => { stored.set(e.key, e.value); return { value: undefined } })
-  for (const n of ['env.get', 'ui.log', 'ui.status', 'ui.toast']) on(n as 'env.get', () => ({ value: undefined }))
+  if (theme) { // the person's own theme file, on a disk that holds nothing else
+    const file = theme.id + '.json'
+    on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }))
+    on('fs.exists', (_, e) => ({ value: /[\\/]themes$/.test(e.path) || e.path.endsWith(file) }))
+    on('fs.list', () => ({ value: [{ name: file, kind: 'file', size: 1, mtimeMs: 1 }] }) as never)
+    on('fs.read', (_, e) => (e.path.endsWith(file) ? { value: JSON.stringify(theme) } : { deny: 'no such file' }))
+    for (const n of ['clock.every', 'clock.after']) on(n as 'clock.every', () => ({ value: undefined }))
+  }
+  for (const n of [...(theme ? [] : ['env.get']), 'ui.log', 'ui.status', 'ui.toast']) on(n as 'env.get', () => ({ value: undefined }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   return calls
 }
@@ -254,4 +290,15 @@ test('the motion button beside the prompt: only on Desktop, only with a wallpape
   const term = await $.ui.mount({ ...cell, surface: 'terminal' })
   expect(await term.find({ type: 'Client' })).toBe(undefined)
   await term.unmount()
+})
+
+test('an engine that refuses font names gets the same style with its generic fonts, and the doctor says so', async ($, on) => {
+  const own = { schema: 2, id: 'plate', name: 'Plate', extends: 'dusk', style: { Text: { fontFamily: ['Bahnschrift', 'sans'], fontSize: 15 } } }
+  const calls = await startWith($, on, args =>
+    ((args.style as { Text?: { fontFamily?: string[] } } | undefined)?.Text?.fontFamily?.length ?? 0) > 1
+      ? { deny: 'theme.set: style.Text.fontFamily takes one generic font alone, such as ["serif"]' }
+      : { value: { isDrawn: true, requestId: 'backdrop' } }, '2.1.345', own)
+  await run($, 'use plate')
+  expect((calls.at(-1)!.style as { Text: unknown }).Text).toEqual({ fontFamily: ['sans'], fontSize: 15 })
+  expect((await run($, 'doctor')).includes('takes no font names')).toBe(true)
 })

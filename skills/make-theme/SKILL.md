@@ -105,7 +105,9 @@ leaves the app's own look for all of them. The parts:
 | `AssistantMessage` | each run of words in Claude's reply (no box until a rule gives it one); a list as above | type, box, `rotate` |
 | `ToolUse` | a tool call's row | box, `color`, `fontFamily` |
 
-- Type: `color`, `fontFamily` (one of `sans`, `serif`, `mono`, `code`, `cursive`), `fontSize` 11–28,
+- Type: `color`, `fontFamily` (one of `sans`, `serif`, `mono`, `code`, `cursive`, or a list of up to 7 installed
+  fonts that ends with one of them, such as `["Bahnschrift", "Segoe UI", "sans"]`; `ToolUse` takes the generic
+  one alone. Claude Code 2.1.355 still refuses font names, and Prism then sends the generic one: say so to the person), `fontSize` 11–28,
   `fontWeight` (`regular`, `medium`, `semibold`, `bold`), `italic`, `letterSpacing` −1–4, `lineHeight` 12–48 in
   points (never a multiple like 1.5) and no less than `fontSize`.
 - Box: `backgroundColor`, `fill` (`{ "gradient": { "stops": [...], "angle": 90 } }` with 2–16 stops, or
@@ -119,7 +121,8 @@ leaves the app's own look for all of them. The parts:
   `text-assistant-message`. Names follow light and dark mode; a `#hex` stays the same in both.
 
 Keep text readable. The app draws a rule in its own colours when its words are under 3:1 on what lies behind them,
-and over a background it draws a text `color` only on an opaque `backgroundColor` or `fill` under it. So give
+and over a background it draws a text `color` only on a `backgroundColor` or `fill` opaque enough to keep 3:1 over both
+black and white (light text on a near-black `rgba()` needs an opacity of about 0.55 to 0.65). So give
 every rule that sets `color` a `backgroundColor` too, and check the contrast (aim for 4.5:1). `/prism doctor` warns
 about a rule that will not draw, and says when the app refused the style (the theme is then set without it).
 Accessibility settings (a font, higher contrast) win over the theme. The `typography.font` above still sets exact

@@ -144,6 +144,29 @@ const opaqueHex = (v: unknown): Rgb | undefined => {
   return rgb(six)
 }
 
+/** A #rgba, #rrggbbaa, rgb() or rgba() colour as RGB and its opacity, or undefined for anything else. */
+const seeThrough = (v: unknown): { c: Rgb; a: number } | undefined => {
+  if (typeof v !== 'string') return undefined
+  const h = /^#([0-9a-f]{4}|[0-9a-f]{8})$/i.exec(v)?.[1]
+  if (h) {
+    const [r = 0, g = 0, b = 0, a = 0] = (h.length === 4 ? [...h].map(x => x + x) : h.match(/../g)!).map(x => parseInt(x, 16) / 255)
+    return { c: [r, g, b], a }
+  }
+  if (!/^rgba?\(/i.test(v) || !FUNC.test(v)) return undefined
+  const [r = 0, g = 0, b = 0, a = 1] = v.slice(v.indexOf('(') + 1, -1).split(',').map((x, i) =>
+    clamp(parseFloat(x) / (x.includes('%') ? 100 : i < 3 ? 255 : 1), 0, 1))
+  return { c: [r, g, b], a }
+}
+/**
+ * Whether text keeps 3:1 on a see-through fill whatever the backdrop, which is when Desktop draws the pair: over
+ * black and over white, with a little room for the hover tint it also counts.
+ */
+const holdsOverAnything = (fg: Rgb, fill: { c: Rgb; a: number }) => {
+  const [black, white] = BW.map(b => mix(b, fill.c, fill.a)) as [Rgb, Rgb]
+  const lighter = contrast(fg, BW[0]!) >= contrast(fg, BW[1]!)
+  return contrast(fg, lighter ? white : black) >= 3.3 && (lighter ? contrast(fg, BW[0]!) > contrast(white, BW[0]!) : contrast(fg, BW[1]!) > contrast(black, BW[1]!))
+}
+
 type Check = { errors: string[]; warnings: string[] }
 const num = (c: Check, at: string, v: unknown, lo: number, hi: number) => {
   if (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi) return true
@@ -220,14 +243,32 @@ const KEYS: Record<StylePart, string[]> = {
   ToolUse: [...BOX_KEYS, 'color', 'fontFamily'],
 }
 
+const FONT_NAME = /^[A-Za-z0-9][A-Za-z0-9 _-]{0,63}$/
+/** A font list as Desktop takes it: up to 7 font names, then the generic font for when none of them is there. */
+const isFontList = (v: unknown, names: boolean): boolean => Array.isArray(v) && v.length >= 1 && v.length <= (names ? 8 : 1) &&
+  GENERIC.includes(v[v.length - 1]) && v.slice(0, -1).every(n => typeof n === 'string' && FONT_NAME.test(n))
+
+/** The style with every font list cut to its generic font, for an engine that takes no names; undefined when it has none. */
+export function genericFontsOnly(style: ThemeStyle): ThemeStyle | undefined {
+  let changed = false
+  const cut = (r: unknown): unknown => {
+    if (Array.isArray(r)) return r.map(cut)
+    if (!isObj(r) || !Array.isArray(r.fontFamily) || r.fontFamily.length < 2) return r
+    changed = true
+    return { ...r, fontFamily: r.fontFamily.slice(-1) }
+  }
+  const out = Object.fromEntries(Object.entries(style).map(([k, r]) => [k, cut(r)])) as ThemeStyle
+  return changed ? out : undefined
+}
+
 /** Checks one rule; returns it with `fontFamily: "serif"` written as the list the app wants. */
 function checkRule(c: Check, part: StylePart, at: string, v: unknown): Record<string, unknown> | undefined {
   if (!isObj(v)) { c.errors.push(`${at}: an object of ${part === 'Text' || part === 'Heading' ? 'type' : 'box and type'} settings`); return undefined }
   const r: Record<string, unknown> = { ...v }
   for (const k of Object.keys(r)) if (!KEYS[part].includes(k)) c.errors.push(`${at}.${k}: not a ${part} setting (${KEYS[part].join(', ')})`)
   if (typeof r.fontFamily === 'string') r.fontFamily = [r.fontFamily]
-  if (r.fontFamily !== undefined && !(Array.isArray(r.fontFamily) && r.fontFamily.length === 1 && GENERIC.includes(r.fontFamily[0]))) {
-    c.errors.push(`${at}.fontFamily: one of ${GENERIC.join(', ')}`)
+  if (r.fontFamily !== undefined && !isFontList(r.fontFamily, part !== 'ToolUse')) {
+    c.errors.push(`${at}.fontFamily: one of ${GENERIC.join(', ')}${part === 'ToolUse' ? '' : ', or a list of up to 7 font names that ends with one of them'}`)
   }
   if (r.color !== undefined) color(c, `${at}.color`, r.color)
   if (r.fontSize !== undefined) num(c, `${at}.fontSize`, r.fontSize, 11, 28)
@@ -268,8 +309,11 @@ function checkRule(c: Check, part: StylePart, at: string, v: unknown): Record<st
       c.warnings.push(`${at}: its text is under 3:1 on its backgroundColor, so the app draws this rule in its own colours`)
     } else if (r.backgroundColor === undefined && part !== 'Text' && part !== 'Heading') {
       c.warnings.push(`${at}.color: over a backdrop it draws only on an opaque fill; give backgroundColor too`)
-    } else if (r.backgroundColor !== undefined && !under && /^(rgba|hsla)|^#([0-9a-f]{4}|[0-9a-f]{8})$|^transparent$/i.test(String(r.backgroundColor))) {
-      c.warnings.push(`${at}.backgroundColor: see-through, so over a backdrop the text colour may not draw`)
+    } else if (r.backgroundColor !== undefined && !under) {
+      const fill = seeThrough(r.backgroundColor)
+      if (fill && fg ? !holdsOverAnything(fg, fill) : fill ? fill.a < 1 : /^hsla|^transparent$/i.test(String(r.backgroundColor))) {
+        c.warnings.push(`${at}.backgroundColor: see-through, so over a backdrop the text colour may not draw`)
+      }
     }
   }
   return r

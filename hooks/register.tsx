@@ -13,7 +13,7 @@ import type { Glass } from '../core/official'
 import { slugOf } from '../core/removal'
 import { updateStore } from '../core/store'
 import type { CasStore } from '../core/store'
-import { deriveStyle, mergeStyle, withMessageTokens } from '../core/style'
+import { deriveStyle, genericFontsOnly, mergeStyle, withMessageTokens } from '../core/style'
 import { modeOf } from '../core/palette'
 import { makeColors } from './make-colors.js'
 import { gradientSvg, resolve } from '../core/resolve'
@@ -58,6 +58,10 @@ let backdropShape: 'scene' | 'nested' | 'older' | undefined
 let colorsTaken: boolean | undefined
 /** Whether this engine takes `style` in $.theme.set, once learnt; and what the last set did with it. */
 let styleTaken: boolean | undefined
+/** False once this engine refused font names in `style` (2.1.355 does): the generic fonts go instead, until the next load. */
+let fontNamesTaken: boolean | undefined
+/** Whether the last style went with its generic fonts in place of the names it asks for. */
+let fontsCut = false
 /**
  * How long the session start took: `own` is the hook's own time, what its budget counts
  * (40 s on an engine with no JIT, 2.1.339+; 10 s before), and `wall` includes the $ calls it waited on.
@@ -344,6 +348,11 @@ async function setOfficialLook($: EngineInterface, look: Look): Promise<Backdrop
   if (!backdropShape || backdropShape === 'scene') {
     let colors = colorsTaken === false ? undefined : look.colors
     let style = styleTaken === false ? undefined : look.style
+    fontsCut = false
+    if (style && fontNamesTaken === false) {
+      const plain = genericFontsOnly(style)
+      if (plain) { style = plain; fontsCut = true }
+    }
     for (;;) {
       if (!colors && !scene && !style) return none
       try {
@@ -361,6 +370,9 @@ async function setOfficialLook($: EngineInterface, look: Look): Promise<Backdrop
         // A build that does not know `style` refuses the whole set, and so does one that finds a value out of range:
         // set the theme again without it. Only the first means this engine never takes one.
         if (style) {
+          // an engine that takes no font names refuses only those: keep the rest of the style
+          const plain = /fontFamily/.test(describeError(err)) ? genericFontsOnly(style) : undefined
+          if (plain) { style = plain; fontNamesTaken = false; fontsCut = true; continue }
           if (isOlderEngine(err) && /style/.test(describeError(err))) { styleTaken = false; styleState = 'older' }
           else styleState = { refused: describeError(err) }
           style = undefined
@@ -412,7 +424,8 @@ const COLORS_TEXT: Record<ColorsState, string> = {
   sent: 'sent to the desktop app, which paints them while it shows this session (the page steps aside then)',
 }
 
-const styleText = () => styleState === 'sent' ? 'sent to the desktop app with the theme'
+const styleText = () => styleState === 'sent'
+  ? `sent to the desktop app with the theme${fontsCut ? ' (this Claude Code takes no font names, so its generic fonts draw instead)' : ''}`
   : styleState === 'off' ? 'off (/prism set style on sends it)'
     : styleState === 'older' ? 'not available: this Claude Code does not take a style yet'
       : styleState === 'none' ? 'none for this theme'
