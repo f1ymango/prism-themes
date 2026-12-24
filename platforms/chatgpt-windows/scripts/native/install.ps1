@@ -8,9 +8,12 @@ param(
     [switch]$NoSkill,
     [switch]$NoHook,
     [switch]$Upgrade,
+    [switch]$AutoUpdate,
     [switch]$CheckBuild
 )
 . (Join-Path $PSScriptRoot 'common.ps1')
+$maintenance=Enter-PrismMaintenance $InstallRoot
+try {
 $source=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $InstallRoot=[IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
 $markerPath=Join-Path $InstallRoot 'installation.json'
@@ -21,7 +24,7 @@ $shell=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $bootstrap=Join-Path $InstallRoot 'PrismHelper.exe'
 $startupCommand='"'+$bootstrap+'"'
 if ($startupCommand.Length -gt 260) { throw 'Installation path is too long for Windows login startup' }
-$implementationVersion=10
+$implementationVersion=13
 $mustStop=$false
 if ($TestProfile) {
     if (!$NoStartup -or !$NoSkill -or $MaxSeconds -lt 1 -or $MaxSeconds -gt 300) { throw 'Fixture installs must be bounded and may not register login startup or a skill' }
@@ -38,7 +41,7 @@ if (Test-Path -LiteralPath $InstallRoot) {
     if (Test-Path -LiteralPath $workerStatusPath) {
         $workerStatus=Read-PrismJson $workerStatusPath
         $running=Get-Process -Id $workerStatus.pid -ErrorAction SilentlyContinue
-        if (!$Upgrade -and !$CheckBuild -and $installation.implementationVersion -eq $implementationVersion -and $installation.enabled -and $running -and $running.StartTime.ToUniversalTime().ToString('o') -eq $workerStatus.created -and $workerStatus.state -eq 'armed' -and ([DateTime]::UtcNow-[DateTime]::Parse($workerStatus.at)).TotalSeconds -lt 15) {
+        if (!$Upgrade -and !$PSBoundParameters.ContainsKey("AutoUpdate") -and !$CheckBuild -and $installation.implementationVersion -eq $implementationVersion -and $installation.enabled -and $running -and $running.StartTime.ToUniversalTime().ToString('o') -eq $workerStatus.created -and $workerStatus.state -eq 'armed' -and ([DateTime]::UtcNow-[DateTime]::Parse($workerStatus.at)).TotalSeconds -lt 15) {
             if (!$NoStartup) { New-Item -Path $runKey -Force | Out-Null; New-ItemProperty -LiteralPath $runKey -Name $runName -Value $startupCommand -PropertyType String -Force | Out-Null }
             Start-Process -FilePath $bootstrap -WindowStyle Hidden | Out-Null
             & (Join-Path $InstallRoot 'runtime\node.exe') (Join-Path $InstallRoot 'app\scripts\native\control.mjs') --root $InstallRoot status
@@ -54,22 +57,25 @@ if (!$package -or $package.PackageFullName -ne $candidate.package) { throw 'App 
 $imagePath=$candidate.image
 $callbackCommand='"'+(Join-Path $InstallRoot 'app\native\ActivationCallback.exe')+'" --config "'+(Join-Path $state 'callback.json')+'"'
 if (!$NoHook) { [void](Test-PrismHookOwnership $candidate.package $callbackCommand) }
-if ($mustStop) { Stop-PrismWorker $InstallRoot $installation }
 New-Item -ItemType Directory -Path $state,(Join-Path $InstallRoot 'runtime'),(Join-Path $InstallRoot 'app') -Force | Out-Null
-if (!$installation) {
-    $installation=[pscustomobject]@{schema=1;product='prism-chatgpt';id=[Guid]::NewGuid().ToString();root=$InstallRoot;sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;enabled=$false;package=$candidate.package;image=$imagePath;executableSha256=$candidate.executableSha256;archiveSha256=$candidate.archiveSha256;startupCommand=$startupCommand}
-}
-$installation.package=$candidate.package;$installation.image=$imagePath
-$installation.executableSha256=$candidate.executableSha256;$installation.archiveSha256=$candidate.archiveSha256
-$installation.startupCommand=$startupCommand
-foreach ($entry in @{implementationVersion=$implementationVersion;compatibilitySource=$candidate.compatibilitySource;fixture=[bool]$TestProfile;testNoHook=[bool]$NoHook;testProfile=$TestProfile;testBackend=$TestBackend;maxSeconds=$MaxSeconds}.GetEnumerator()) { $installation | Add-Member -NotePropertyName $entry.Key -NotePropertyValue $entry.Value -Force }
-Write-PrismJson $markerPath $installation
 if ($candidate.approval) {
     $cacheNode=Join-Path $InstallRoot 'runtime\node.exe'
     if (!(Test-Path -LiteralPath $cacheNode)) { $cacheNode=(Get-Command node).Source }
     & $cacheNode (Join-Path $source 'scripts\native\build-cache.mjs') --cache (Join-Path $state 'builds.json') --approval $candidate.approvalPath
     if ($LASTEXITCODE -ne 0) { throw 'Passing build approval could not be saved' }
 }
+if ($mustStop) { Stop-PrismWorker $InstallRoot $installation }
+if (!$installation) {
+    $installation=[pscustomobject]@{schema=1;product='prism-chatgpt';id=[Guid]::NewGuid().ToString();root=$InstallRoot;sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;enabled=$false;package=$candidate.package;image=$imagePath;executableSha256=$candidate.executableSha256;archiveSha256=$candidate.archiveSha256;startupCommand=$startupCommand}
+}
+if ($PSBoundParameters.ContainsKey('AutoUpdate') -or !$installation.PSObject.Properties['autoUpdate']) {
+    $installation | Add-Member -NotePropertyName autoUpdate -NotePropertyValue ([bool]$AutoUpdate -and !$TestProfile) -Force
+}
+$installation.package=$candidate.package;$installation.image=$imagePath
+$installation.executableSha256=$candidate.executableSha256;$installation.archiveSha256=$candidate.archiveSha256
+$installation.startupCommand=$startupCommand
+foreach ($entry in @{implementationVersion=$implementationVersion;compatibilitySource=$candidate.compatibilitySource;fixture=[bool]$TestProfile;testNoHook=[bool]$NoHook;testProfile=$TestProfile;testBackend=$TestBackend;maxSeconds=$MaxSeconds}.GetEnumerator()) { $installation | Add-Member -NotePropertyName $entry.Key -NotePropertyValue $entry.Value -Force }
+Write-PrismJson $markerPath $installation
 $deployed=$false
 try {
     foreach ($directory in @('src','native','scripts\native')) {
@@ -129,3 +135,5 @@ try {
     try { & (Join-Path $InstallRoot 'app\scripts\native\remove.ps1') -InstallRoot $InstallRoot -NoStartup:$NoStartup | Out-Null } catch { $failure+='; cleanup: '+$_.Exception.Message }
     throw $failure
 }
+
+} finally { $maintenance.ReleaseMutex(); $maintenance.Dispose() }

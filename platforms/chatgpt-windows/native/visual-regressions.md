@@ -12,10 +12,39 @@ Keep this record when repairing the Windows integration after desktop app update
 
 These are rendering regressions, distinct from the helper's deliberate pause on an unverified app package. Both can occur during the same update. Successful setup, an isolated image probe, or `appliedWindows > 0` alone is insufficient evidence of full visual restoration in the signed-in conversation view.
 
+## Implementation 13
+
+On 26.1218.5643.0 the wallpaper stopped at the sidebar. The main surface
+was transparent, but a page wrapper replaced the workspace as the direct
+parent of the backing. Its full-size ::before painted an opaque dark color.
+Contract 5 checks both backing structures and both generated layers. The
+health check also reports large unowned backing elements under unfamiliar
+parents. A missing backing observation in a signed-in conversation requires
+investigation before claiming visual success.
+
+## Implementation 12
+
+On 26.1215.5372.0 the automatic probe failed in the conversation fixture
+with an opaque result (1 instead of 0). A foreground rerun passed. Simulating
+a hidden document reproduced that mismatch after removing both the stylesheet
+and the main surface marker. Renewal restored the stylesheet but skipped
+the missing marker. Check both visibility states on every probe. Hidden
+renewal must still defer video and report no live visual coverage. The
+original report lacked a failing line, so the historical cause is inferred.
+Automatic failures now retain their message across helper restarts.
+
+## Implementation 11
+
+The 26.1215.4371.0 isolated profile reported zero main, backing and decorative
+targets despite a successful image check. Contract 4 reports absent roles as
+unobserved. Inspect `visualHealth` for the signed-in view after normal launch.
+The four roles are main, backing, title and footer. A pass describes known
+selectors only. A new opaque wrapper can still require visual inspection.
+
 ## Current reviewed targets
 
 - Main background: `main[data-app-shell-main-surface="default"]`.
-- Main backing: `[data-app-shell-workspace="true"] > [data-app-shell-surface-backing="true"]`, with pointer interaction disabled.
+- Main backing: a non-interactive `[data-app-shell-surface-backing="true"]` directly under a workspace or page surface, including its generated layers.
 - Top decoration: `[data-app-shell-main-surface="default"] .pointer-events-none[class*="--app-shell-content-fade"]`.
 - Composer decoration: `.thread-scroll-container > .pointer-events-none:has(> [data-thread-scroll-footer="true"])`, including `::before` and `::after`.
 - Earlier supported selectors remain in `src/wallpaper-style.mjs` for older app layouts.
@@ -28,7 +57,7 @@ The composer input's `.vertical-scroll-fade-mask` clips scrolling text. Preserve
 2. Inspect the visible signed-in view's computed backgrounds, background images, masks, and `::before`/`::after` styles. Inspect the suspect node's parents and siblings too. Do not count invisible fallback shells as proof of a visible background surface.
 3. Prefer reviewed semantic attributes and structural relationships. Record any new target here with the app build and the reason it is safe to restyle.
 4. Reproduce the new structure in `scripts/native/test-surfaces.mjs`. The current fixture includes a narrow main surface/backing, hidden fallback, top fade, footer parent pseudo-elements, and an editor text mask. Assert computed transparency, preserved content/controls and bounds, and restoration after removing Prism.
-5. Run the declared Node test suite, the isolated surface fixture, and the build compatibility probe. Renderer contract 3 requires both app-shell and decorative-fade transparency; earlier cached approvals must not skip the changed contract.
+5. Run the declared Node test suite, the isolated surface fixture, and the build compatibility probe. Renderer contract 5 requires explicit per-role coverage and a separate passing conversation fixture; earlier cached approvals must not skip the changed contract.
 6. Inspect a fresh screenshot of the actual signed-in view at both the title and composer boundaries. Confirm the saved video is advancing and the theme, preferences, and library were preserved. State any unverified modes or views.
 
 On 2026-11-21 the version-10 fix was checked on the Codex dark conversation view. Light mode and other app views require separate acceptance. Screenshots of personal conversations stay in ignored local artifacts rather than the public repository.

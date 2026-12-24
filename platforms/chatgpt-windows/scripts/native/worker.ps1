@@ -1,5 +1,6 @@
 param([Parameter(Mandatory=$true)][string]$InstallRoot, [string]$TestProfile='', [string]$TestBackend='', [int]$MaxSeconds=0, [switch]$NoHook)
 . (Join-Path $PSScriptRoot 'common.ps1')
+. (Join-Path $PSScriptRoot 'update-package.ps1')
 $installation=Read-PrismInstallation $InstallRoot
 if (!$installation.enabled) { exit 0 }
 $state=Join-Path $InstallRoot 'state'
@@ -22,8 +23,18 @@ function Write-WorkerStatus([string]$Stage, [string]$Message) {
 try {
     Write-WorkerStatus 'starting' 'Checking the installed app'
     if (!('PrismPackageSession' -as [type])) { Add-Type -Path (Join-Path $InstallRoot 'app\native\PackageSession.cs') }
-    $package=Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1
-    if (!$package -or $package.PackageFullName -ne $installation.package) { $outcome='unsupported';throw 'App updated. Run /prism repair to check and adapt to the new build' }
+    $package=Get-PrismRegisteredPackage
+    for ($i=0; !$package -and $i -lt 6; $i++) {
+        if (Test-Path -LiteralPath (Join-Path $state 'stop')) { return }
+        Start-Sleep -Seconds 2
+        $package=Get-PrismRegisteredPackage
+    }
+    if (!$package -or $package.PackageFullName -ne $installation.package) {
+        $outcome='unsupported'
+        Write-WorkerStatus 'checking' 'Checking the new app in an isolated profile'
+        $installation=Update-PrismPackage $InstallRoot $installation $package $command
+        $outcome='stopped'
+    }
     $image=Join-Path $package.InstallLocation 'app\ChatGPT.exe'
     if ((Get-PrismFileHash $image) -ne $installation.executableSha256 -or (Get-PrismFileHash (Join-Path $package.InstallLocation 'app\resources\app.asar')) -ne $installation.archiveSha256) { $outcome='unsupported';throw 'Installed app hashes no longer match the verified build' }
     if (!$NoHook) { [void](Test-PrismHookOwnership $installation.package $command) }
@@ -69,8 +80,8 @@ try {
         if (([DateTime]::UtcNow-$hostStarted).TotalSeconds -gt 60) { $starts=0 }
         Write-WorkerStatus 'armed' 'Ready for ordinary app activation'
         if (([DateTime]::UtcNow-$lastPackageCheck).TotalSeconds -ge 15) {
-            $latest=Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1
-            if (!$latest -or $latest.PackageFullName -ne $installation.package) { $outcome='unsupported';throw 'App updated. Run /prism repair to check and adapt to the new build' }
+            $latest=Get-PrismRegisteredPackage
+            if (!$latest -or $latest.PackageFullName -ne $installation.package) { $outcome='updated';break }
             $lastPackageCheck=[DateTime]::UtcNow
         }
         Start-Sleep -Seconds 2

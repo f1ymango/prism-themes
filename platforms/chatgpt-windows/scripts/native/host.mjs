@@ -1,3 +1,4 @@
+import { discoveryDue, visualHealth } from '../../src/native/recovery.mjs';
 import { appendFile, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
@@ -116,12 +117,16 @@ async function syncRoot(app) {
             return;
           }
           if (!applied.visible || applied.surfaceCount < 1) throw new Error('No supported background surface was found');
+          context.health = visualHealth(applied);
+          context.coverage = applied.coverage;
           context.mediaSha = imageCache.sha256;
           context.effectiveTheme = applied.effectiveTheme;
         } else { await call('remove'); context.mediaSha = null; context.effectiveTheme = null; }
         context.revision = revision;
       } else if (preferences.enabled) {
         const renewed = await call('renew');
+        context.health = visualHealth(renewed);
+        context.coverage = renewed.coverage;
         if (!renewed.installed) context.revision = null;
         else context.effectiveTheme = renewed.effectiveTheme;
       }
@@ -150,10 +155,13 @@ try {
       const log = await readFile(join(state, 'activations.jsonl'), 'utf8');
       records = log.split(/\r?\n/).flatMap(line => { try { const r = JSON.parse(line); return r.patched && r.resumed ? [r] : []; } catch { return []; } });
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    for (const key of failures.keys()) {
+      if (!isProcessAlive(Number(key.split(':')[0]))) failures.delete(key);
+    }
     for (const record of records) {
       const key = `${record.pid}:${record.created}`;
       if (roots.has(key) || pending.has(key) || ignoredRecords.has(key) || !isProcessAlive(record.pid)) continue;
-      if ((failures.get(key)?.count ?? 0) >= 8 || Date.now() - (failures.get(key)?.at ?? 0) < 3000) continue;
+      if (!discoveryDue(failures.get(key), Date.now())) continue;
       const task = discover(record).then(app => { if (app) roots.set(key, app); else ignoredRecords.add(key); failures.delete(key); }, error => { failures.set(key, { count: (failures.get(key)?.count ?? 0) + 1, at: Date.now(), error: error.message }); }).finally(() => pending.delete(key));
       pending.set(key, task);
     }
@@ -165,9 +173,9 @@ try {
       media: imageCache ? { kind: imageCache.kind, mime: imageCache.mime, sha256: imageCache.sha256 } : null,
       effectiveTheme: [...roots.values()].flatMap(app => [...app.contexts.values()]).find(context => context.revision === revision && context.effectiveTheme)?.effectiveTheme ?? null,
       created: new Date(performance.timeOrigin).toISOString(),
-      windows: [...roots.values()].flatMap(app => [...app.contexts].map(([targetId,c]) => ({ appPid: app.pid, targetId, deferred: !!c.deferred, applied: c.revision === revision && !!preferences?.enabled && Date.now()-c.lastSuccess<10000, lastSuccessAt: new Date(c.lastSuccess).toISOString() }))),
+      windows: [...roots.values()].flatMap(app => [...app.contexts].map(([targetId,c]) => ({ appPid: app.pid, targetId, health: c.health, coverage: c.coverage, deferred: !!c.deferred, applied: c.revision === revision && !!preferences?.enabled && Date.now()-c.lastSuccess<10000, lastSuccessAt: new Date(c.lastSuccess).toISOString() }))),
       attaching: [...roots.values()].reduce((count,app)=>count+app.attaching.size,0),
-      knownProcesses: roots.size, discovering: pending.size,
+      knownProcesses: roots.size, discovering: pending.size, retrying: failures.size,
       warning: configurationError, errors: [...roots.values()].flatMap(a => [...(a.error?[a.error]:[]),...[...a.pageErrors.values()].map(e=>e.error)]), waiting: [...failures].filter(([key]) => isProcessAlive(Number(key.split(':')[0]))).map(([, f]) => f.error) };
     await publishStatus(status);
     await delay(2000);
