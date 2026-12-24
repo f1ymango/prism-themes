@@ -86,7 +86,7 @@ Then, in a Code session in Claude Desktop:
 | | Official route | Extension (retired: only where already installed on a Claude Desktop before 6.28899) |
 | --- | --- | --- |
 | How | Claude Code's own theme API, `$.theme.set`, the same route as Anthropic's `theme-examples` plugin | a content script in the app's React DevTools extension slot, loaded when `REACT_PROFILE=1` |
-| What | the theme's colours, gradient backgrounds and SVG backgrounds up to 128 KB, the app's own panel glass (from `panels.style`, `panels.tint` and `panels.blur`), and the light or dark hint | fonts, corners, stylesheets, reactions; picture, slideshow and video backgrounds; colours where the official route can't paint them |
+| What | the theme's colours, gradient backgrounds and SVG backgrounds up to 128 KB, the app's own panel glass (from `panels.style`, `panels.tint` and `panels.blur`), the light or dark hint, and a theme's `style`: message fonts, headings, bubbles and tool rows (Claude Code 2.1.354 or later) | the whole app's font and corners, stylesheets, reactions; picture, slideshow and video backgrounds; colours where the official route can't paint them |
 | Needs | a Claude Desktop that draws themes | one install and a restart |
 
 Prism sends everything the official route can carry through it first, colours and backdrop in one call. The extension
@@ -137,6 +137,7 @@ They apply on top of whichever theme is on, and stay when you switch themes.
 | `background.fit` | cover, contain | the theme's | fill the window, or show the whole picture |
 | `background.interval` | 5–3600 s | the theme's | seconds per picture in a slideshow |
 | `text.halo` | 0–20 px | 8 | glow around text over a background (0 turns it off) |
+| `messages.style` | theme, off | theme | fonts, bubbles and tool rows a theme brings; `off` keeps the app's own |
 | `live.page` | on, hd, off | off | live wallpapers read from a still page of Braille glyphs. Windows and a fast GPU: on a slow one the page shows as coloured dots, so set it back to `off`. `hd` plays the sharper 1920 x 1140 picture of a wallpaper that has one (the converter makes it on Windows unless told `--hd off`), in a window of about 1200 x 750 or more, and is `on` for the others. `on` plays the usual picture, in about 1100 x 700 or more; a wallpaper made before this needs `repack.mjs` (in the converter's `scripts/`) once. In a smaller window only a flat colour shows until the window is made larger |
 | `reactions` | on, off | on | composer glow while a tool runs, shake on errors, edge glow while waiting |
 

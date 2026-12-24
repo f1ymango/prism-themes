@@ -72,10 +72,30 @@ Do not write into the themes folder before the person approves a draft.
 
   "panels": "glass",                   // side panels over the background: glass, clear or solid
   "panelColor": "#1d3a36",              // optional: colour of the glass panels; a dark one that suits the background's sides
+  // optional: message fonts, headings, bubbles and tool rows (see "Message style" below)
+  "style": {
+    "Text": { "fontFamily": ["serif"], "fontSize": 16, "lineHeight": 26 },
+    "UserMessage": { "color": "#fff3ea", "backgroundColor": "#7d2f2be6", "radius": [18, 18, 3, 18], "paddingX": 18, "paddingY": 11 }
+  },
   "status": { "idle": "◌", "tool": "◌ {tool}…", "error": "◌ {tool} failed", "done": "◎ done" },
   "css": "koi-evening.css"             // optional stylesheet beside the theme
 }
 ```
+
+### Message style
+
+`style` goes to the desktop app as it is (`$.theme.set({ style })`, Claude Code 2.1.354 or later). Its parts are `Text`,
+`Heading`, `UserMessage`, `AssistantMessage` and `ToolUse`:
+
+- Type (all but `ToolUse`, which takes `color` and `fontFamily` alone): `color`, `fontFamily` (one of `sans`, `serif`,
+  `mono`, `code`, `cursive` in a list; `cursive` is Comic Sans on Windows), `fontSize` 11 to 28, `fontWeight`, `italic`,
+  `letterSpacing`, and `lineHeight` in points.
+- Box (the two messages and `ToolUse`): `backgroundColor`, `fill`, `radius`, `borderColor`, `borderWidth`, `shadow`, `padding`.
+- Over a wallpaper, give each box its own `color` and a `backgroundColor` of about 70% or more (`#142024b8`), so the words
+  keep at least 4.5:1 over both black and white. Under 3:1 Desktop keeps its own colours; `/prism doctor` warns.
+- See-through colours do not follow light and dark, so a theme with them suits one palette, not a light and dark pair.
+
+A value the app refuses costs only the style: the rest of the theme is set, and `/prism doctor` gives the reason.
 
 Rules for the stylesheet (`css`): nothing may load from outside the page. No `@import`, no `url()` except `data:`,
 no backslash escapes. The mod refuses a stylesheet that breaks these. It can react to what Claude is doing through

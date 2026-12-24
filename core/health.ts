@@ -22,6 +22,7 @@ export const PARTS: Record<string, string> = {
   apply: 'applying and switching themes',
   backdrop: 'the official backdrop',
   colors: 'the official colours',
+  style: 'the theme\'s fonts and bubbles',
   events: 'reacting to what Claude does',
   install: 'installing or removing the extension',
   settings: 'changing settings',
