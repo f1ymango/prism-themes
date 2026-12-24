@@ -1,4 +1,4 @@
-export const BUILD_CONTRACT = 4;
+export const BUILD_CONTRACT = 5;
 const fields = ['package', 'image', 'executableSha256', 'archiveSha256'];
 
 export function validateBuild(build) {

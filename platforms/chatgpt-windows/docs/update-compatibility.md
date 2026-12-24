@@ -17,7 +17,7 @@ checks. An interrupted or unsuccessful attempt requires manual repair for
 that release. Same-version hash changes and downgrades pause for review.
 An already running unprepared app still needs one full quit and reopen.
 
-Contract 4 requires a working image, setting change, restoration, unchanged
+Contract 5 checks the page and workspace backing layers, including generated backgrounds. It requires a working image, setting change, restoration, unchanged
 app files, listener shutdown and a separate synthetic conversation test.
 The real isolated view records main, backing, title and footer independently.
 Absent roles are unobserved. Failed observed roles block approval. Every

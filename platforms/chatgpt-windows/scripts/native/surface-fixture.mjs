@@ -13,6 +13,8 @@ const snapshot = `(()=>{
       #prism-surface-fixture [data-prism-test]{width:300px;height:24px;background:rgb(45,45,45)}
       #prism-surface-fixture header::before{content:'';background:rgb(45,45,45);height:8px}
       #test-top-fade,#test-bottom-fade,#test-footer-background{background-image:linear-gradient(#181818,transparent)!important}
+      #test-page-backing::before{content:'';position:absolute;inset:0;background:#181818}
+      #test-page-backing::after{content:'';position:absolute;inset:0;background-image:linear-gradient(black,transparent)}
       #test-footer-wrapper::before{content:'';display:block;height:12px;background-image:linear-gradient(transparent,#181818)}
       #test-footer-wrapper::after{content:'';display:block;height:16px;background:#181818}
     </style>
@@ -29,6 +31,9 @@ const snapshot = `(()=>{
     const workspace=document.createElement('div');workspace.id='prism-shell-fixture';workspace.setAttribute('data-app-shell-workspace','true');
     workspace.style.cssText='position:fixed;left:20vw;top:10vh;width:65vw;height:75vh;pointer-events:none';
     workspace.innerHTML=\`<div id="test-shell-backing" data-prism-test data-app-shell-surface-backing="true" class="bg-surface pointer-events-none" style="position:absolute;inset:0;background:#181818"></div>
+      <div data-app-shell-active-page="true"><div data-app-shell-page-surface="true" style="display:contents">
+        <div id="test-page-backing" data-prism-test data-app-shell-surface-backing="true" style="pointer-events:none;position:absolute;inset:0"></div>
+      </div></div>
       <main id="test-shell-main" data-prism-test data-app-shell-main-surface="default" class="bg-surface" style="position:absolute;inset:0;background:#181818"></main>\`;
     const fallback=document.createElement('div');fallback.style.cssText='visibility:hidden;position:fixed;inset:0';
     fallback.innerHTML='<main id="test-hidden-fallback" data-prism-test class="bg-surface" style="width:100vw;height:100vh;background:#181818"></main>';
@@ -47,6 +52,17 @@ const snapshot = `(()=>{
   for(const key of ['test-shell-main','test-shell-backing'])assert.equal(after[key].alpha,0,key);
   assert.equal(after['test-hidden-fallback'].alpha,before['test-hidden-fallback'].alpha);
   assert.equal(await renderer.evaluate(`document.getElementById('test-hidden-fallback').hasAttribute('data-prism-wallpaper-surface')`),false);
+  const page = 'test-page-backing';
+  assert.equal(before[page].beforeAlpha,1);
+  assert.notEqual(before[page].afterImage,'none');
+  assert.equal(after[page].beforeAlpha,0,'Page backing still covers the conversation');
+  assert.equal(after[page].afterImage,'none');
+  assert.ok(applied.coverage.backing.count >= 2);
+  await renderer.evaluate(`document.getElementById('test-page-backing').parentElement.removeAttribute('data-app-shell-page-surface');true`);
+  const unknown = await renderer.evaluate(wallpaperExpression('status',{runId:owner}));
+  assert.equal(unknown.coverage.backing.status,'fail','Unrecognized opaque backing must be reported');
+  await renderer.evaluate(`document.getElementById('test-page-backing').parentElement.setAttribute('data-app-shell-page-surface','true');true`);
+  report.checks.pageBackingPseudoLayersTransparent=true;
   report.checks.newAppShellMainAndBackingTransparent=true;
   report.checks.hiddenFallbackExcluded=true;
   assert.equal(after['test-top-fade'].image,'none'); assert.equal(after['test-top-fade'].alpha,0);

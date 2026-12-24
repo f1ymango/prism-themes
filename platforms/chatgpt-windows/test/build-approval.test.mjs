@@ -12,7 +12,7 @@ test('approval requires the exact package, image, fingerprint and current render
   assert.equal(approvedBuild({schema:1,builds:[{...cache.builds[0],contract:0}]},build),null);
   assert.equal(approvedBuild({schema:1,builds:[{...cache.builds[0],contract:1}]},build),null);
   assert.equal(approvedBuild({schema:1,builds:[{...cache.builds[0],contract:2}]},build),null);
-  for (const patch of [{contract:3},{checks:{}},{fixtureCoverage:coverage},{coverage:{...coverage,main:{...absent,status:'pass'}}},
+  for (const patch of [{contract:4},{contract:3},{checks:{}},{fixtureCoverage:coverage},{coverage:{...coverage,main:{...absent,status:'pass'}}},
       {coverage:{...coverage,footer:{...seen,blocked:1}}}]) {
     const invalid={...cache.builds[0],...patch};
     assert.throws(()=>addApproval(null,invalid));

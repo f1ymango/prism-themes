@@ -179,6 +179,7 @@ export async function wallpaperRuntime(action, options, validateSettings, parseC
       const rect = element.getBoundingClientRect();
       const mainSurface = element.matches(roles.main);
       const shellBacking = element.matches(roles.backing) && computed.pointerEvents === 'none';
+      if (element.hasAttribute('data-app-shell-surface-backing') && !shellBacking) continue;
       if (mainSurface || shellBacking ? (rect.width < innerWidth * .3 || rect.height < innerHeight * .5) : (rect.width < innerWidth * .85 || rect.height < innerHeight * .85)) continue;
       if (element.hasAttribute(surfaceAttribute) && element.getAttribute(surfaceAttribute) !== runId) continue;
       found.add(element);
@@ -406,7 +407,7 @@ export async function wallpaperRuntime(action, options, validateSettings, parseC
           if (root !== state.observedRoot) {
             state.observer.disconnect();
             state.observedRoot = root;
-            state.observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'data-app-shell-main-surface', 'data-app-shell-surface-backing', 'data-app-shell-workspace', 'data-thread-scroll-footer'] });
+            state.observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'data-app-shell-main-surface', 'data-app-shell-surface-backing', 'data-app-shell-workspace', 'data-app-shell-page-surface', 'data-thread-scroll-footer'] });
           }
           refreshSurfaces(state);
         };
