@@ -13,6 +13,7 @@ import type { Glass } from '../core/official'
 import { slugOf } from '../core/removal'
 import { makeColors } from './make-colors.js'
 import { gradientSvg, resolve } from '../core/resolve'
+import type { MessageStyle } from '../core/message-style'
 import type { Panels, Theme } from '../core/resolve'
 import { pickRule } from '../core/schema'
 import { ALIASES, changedSummary, cleanSettings, describeSettings, findSetting, migrateLegacy, parseValue } from '../core/settings'
@@ -279,29 +280,33 @@ function officialColors(t: Theme): ThemeColors | undefined {
   return out.theme
 }
 
-type Look = { colors?: ThemeColors; scene?: string; glass: Glass; scheme?: 'light' | 'dark' }
+type Look = { colors?: ThemeColors; style?: MessageStyle; scene?: string; glass: Glass; scheme?: 'light' | 'dark' }
 
 /**
  * Sets Prism's look the official way, by whichever shape this engine takes, newest first (core/official.ts):
  * colours and backdrop in one $.theme.set (a later set or clear wipes both). `colors` says whether colours went in.
  */
-async function setOfficialLook($: EngineInterface, look: Look): Promise<BackdropAnswer & { colors: boolean }> {
+async function setOfficialLook($: EngineInterface, look: Look): Promise<BackdropAnswer & { colors: boolean; styleRefused?: string }> {
   const { scene, glass, scheme } = look
+  let style = look.style, styleRefused: string | undefined
   const none = { isDrawn: false, reason: 'nothing to draw: this Claude Code takes no colours, and the theme has no backdrop', colors: false }
   if (!backdropShape || backdropShape === 'scene') {
     let colors = colorsTaken === false ? undefined : look.colors
     for (;;) {
-      if (!colors && !scene) return none
+      if (!colors && !scene && !style) return none
       try {
         const res = await ($ as unknown as BackdropCalls).theme.set({
           ...(scene ? { backdrop: { scene, glass } } : {}),
           ...(colors ? { colors } : {}),
+          ...(style ? { style } : {}),
           ...(scheme ? { overrideColorScheme: scheme } : {}),
         })
         backdropShape = 'scene'
         if (colors) colorsTaken = true
-        return { ...res, colors: !!colors }
+        return { ...res, colors: !!colors, ...(styleRefused ? { styleRefused } : {}) }
       } catch (err) {
+        // an engine with no `style` yet, or a value out of range: the theme goes on without it
+        if (style) { styleRefused = describeError(err); style = undefined; continue }
         // 2.1.323: no colours yet; try again with the backdrop alone
         if (colors && isOlderEngine(err, 'colors')) { colorsTaken = false; colors = undefined; continue }
         if (!isOlderEngine(err, 'overrideColorScheme') && !isOlderEngine(err, 'scene')) throw err
@@ -492,11 +497,14 @@ async function applyTheme($: EngineInterface, id: string) {
   const s = await loadSettings($)
   officialSvg = nextSvg
   liveScene = nextLive
-  if (scene || colors) {
+  const style = t?.style && choice(s, 'messages.style') !== 'off' ? t.style : undefined
+  if (scene || colors || style) {
     const glass = glassFor(t, { panels: choice(s, 'panels.style') as Panels | undefined, panelTint: num(s, 'panels.tint'), panelBlur: num(s, 'panels.blur'), panelColor: choice(s, 'panels.color') })
-    const res = await guard($, 'backdrop', () => setOfficialLook($, { colors, scene, glass, scheme: schemeFor(t) }), 'note')
+    const res = await guard($, 'backdrop', () => setOfficialLook($, { colors, style, scene, glass, scheme: schemeFor(t) }), 'note')
     if (liveScene) startNote($, `backdrop ${scene}: ${!res ? 'failed' : res.isDrawn ? 'drawn' : `not drawn (${res.reason ?? '?'})`}`)
     if (res && (res.isDrawn || res.colors)) backdropSet = true
+    if (style && res) await guard($, 'style', async () => { if (res.styleRefused) throw new Error(res.styleRefused) }, 'note')
+    if (res && style && !res.styleRefused) backdropSet = true
     colorsSent = !!res?.colors
     await update($, tier1, () => (!res ? { isDrawn: false, reason: `this Claude Code could not set one: ${failure('backdrop')}` }
       : !scene ? { isDrawn: false, reason: 'the theme has no backdrop the app can draw' }
