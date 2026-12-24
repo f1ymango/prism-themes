@@ -1,4 +1,5 @@
 // C2: one theme → what each tier draws. The mod does all the deriving; the page only applies data.
+import type { MessageStyle } from './message-style'
 import type { Provider } from './media'
 import { FONT_VARS, isFont, modeOf, rgba, varsOf } from './palette'
 import type { Palette } from './palette'
@@ -24,6 +25,8 @@ export type Theme = {
   panels?: Panels
   /** colour of the glass side panels on the official route, #rrggbb; else the dark background */
   panelColor?: string
+  /** type, bubbles and tool rows, drawn by the desktop app (core/message-style.ts) */
+  style?: MessageStyle
   status?: Status
   tokens?: Record<string, string>
   /** the theme's own stylesheet, already checked */
