@@ -4,6 +4,8 @@ import type { Palette } from './palette'
 import { isFont, isHex } from './palette'
 import type { Gradient, Panels, Status, Theme } from './resolve'
 import { safeCss } from './resolve'
+import { parseStyle } from './message-style'
+import type { MessageStyle } from './message-style'
 
 /** A theme as written, before inheritance: every layer optional. */
 export type Draft = {
@@ -21,6 +23,8 @@ export type Draft = {
   panels?: Panels
   /** colour of the glass side panels, #rrggbb; else the dark background */
   panelColor?: string
+  /** type, bubbles and tool rows, drawn by the desktop app */
+  style?: MessageStyle
   status?: Status
   /** raw CSS variables: an escape hatch, tied to the app's current token names */
   tokens?: Record<string, string>
@@ -110,6 +114,11 @@ export const parseTheme = (raw: unknown): Parsed => {
   if (raw.panelColor !== undefined) {
     if (isHex(raw.panelColor)) d.panelColor = String(raw.panelColor).toLowerCase(); else warnings.push('panelColor: ignored (a #rrggbb colour)')
   }
+  if (raw.style !== undefined) {
+    const s = parseStyle(raw.style)
+    if (s.style) d.style = s.style
+    warnings.push(...s.warnings)
+  }
   if (raw.status !== undefined) {
     const s = raw.status
     if (isObj(s) && (['idle', 'tool', 'error', 'done'] as const).every(k => str(s[k], 80))) {
@@ -157,7 +166,7 @@ export const finalize = (id: string, lookup: (id: string) => Draft | undefined):
     theme: {
       id, name: merged.name ?? id, tagline: merged.tagline ?? '', palette: pal, variants: merged.variants,
       font: merged.font, radius: merged.radius, background: merged.background, media: merged.media,
-      panels: merged.panels, panelColor: merged.panelColor, status: merged.status, tokens: merged.tokens, css: merged.css,
+      panels: merged.panels, panelColor: merged.panelColor, style: merged.style, status: merged.status, tokens: merged.tokens, css: merged.css,
     },
     errors: [],
   }
