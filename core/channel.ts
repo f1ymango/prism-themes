@@ -7,9 +7,11 @@
 // palette  16 colours, one path a colour, listing its cells as runs.
 // smil     128 cells, each animating its fill through a list of colours (`values="#rrggbb;..."`, discrete), plus a
 //          clock cell; the shader collects one moment a frame into a buffer.
+// braille  a page of Braille glyphs in <text>, a red, a green and a blue one on top of each other: 8 dots a character,
+//          nothing moves. Windows only (the dots sit where Segoe UI Symbol draws them).
 
-export type ChannelKind = 'bars' | 'bars-fine' | 'dash' | 'palette' | 'smil'
-export const CHANNEL_KINDS: readonly ChannelKind[] = ['bars', 'bars-fine', 'dash', 'palette', 'smil']
+export type ChannelKind = 'bars' | 'bars-fine' | 'dash' | 'palette' | 'smil' | 'braille'
+export const CHANNEL_KINDS: readonly ChannelKind[] = ['bars', 'bars-fine', 'dash', 'palette', 'smil', 'braille']
 
 export interface ChannelProbe {
   kind: ChannelKind
@@ -180,6 +182,42 @@ function smil(stepMs: number): ChannelProbe {
   }
 }
 
+// braille: three layers of BR_C x BR_R glyphs, stretched over the window. Glyph values are 1..255: U+2800, the blank one,
+// is left out, since rows that hold it drift. Every row's length is pinned, or its dots drift too.
+export const BR_C = 212
+export const BR_R = 67
+export const brailleByte = (layer: number, c: number, r: number) => 1 + (val(layer * 1024 + c, r + 16384) % 255)
+/** which bit of a glyph is the dot at column x (0-1) and row y (0-3) */
+export const brailleBit = (x: number, y: number) => (y < 3 ? y + 3 * x : 6 + x)
+// Segoe UI Symbol at 100 px, measured: the first dot's centre from the text's origin, the steps between dots, the advance
+const DOT = { x: 23.994, y: -65.435, dx: 27.39, dy: 26.651, advance: 75.342 }
+function braille(): ChannelProbe {
+  const cw = 2 * DOT.dx
+  const ch = 4 * DOT.dy
+  const w = +(BR_C * cw).toFixed(1)
+  const h = +(BR_R * ch).toFixed(1)
+  const x = (DOT.dx / 2 - DOT.x).toFixed(1)
+  let svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><style>` +
+    `text{font:100px 'Segoe UI Symbol';letter-spacing:${(cw - DOT.advance).toFixed(3)}px;white-space:pre;` +
+    `text-rendering:geometricPrecision}g{mix-blend-mode:screen}</style><rect width="${w}" height="${h}"/>`
+  for (let l = 0; l < 3; l++) {
+    svg += `<g fill="${['#f00', '#0f0', '#00f'][l]}">`
+    for (let r = 0; r < BR_R; r++) {
+      let row = ''
+      for (let c = 0; c < BR_C; c++) row += String.fromCharCode(0x2800 + brailleByte(l, c, r))
+      svg += `<text x="${x}" y="${(DOT.dy / 2 - DOT.y + r * ch).toFixed(1)}" textLength="${w}">${row}</text>`
+    }
+    svg += '</g>'
+  }
+  svg += '</svg>'
+  const bits = 3 * BR_C * BR_R * Math.log2(255)
+  return {
+    kind: 'braille', svg, values: {}, chars: svg.length, bits,
+    summary: `braille: 3 layers x ${BR_C} x ${BR_R} glyphs, nothing moves, ${svg.length} chars, ${Math.round(bits)} bits = ` +
+      `${rate(bits, svg.length)} bits/char`,
+  }
+}
+
 /** The per-cell baseline (/prism probe): `<path fill="#rrggbb" d="M i j h1v1h-1z"/>`, 24 bits a cell. */
 export function cellsRate(): string {
   const sample = '<path fill="#a3f29c" d="M480 270h1v1h-1z"/>'
@@ -193,5 +231,6 @@ export function channelProbe(kind: ChannelKind, stepMs = 100): ChannelProbe {
     case 'dash': return dash()
     case 'palette': return palette()
     case 'smil': return smil(stepMs)
+    case 'braille': return braille()
   }
 }

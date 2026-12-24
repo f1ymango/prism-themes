@@ -11,11 +11,13 @@ import type { Checked, CustomBackground } from '../core/media'
 import { safeCss } from '../core/resolve'
 import type { Payload, Theme } from '../core/resolve'
 import { convertV1Css, finalize, fromV1, parseRules, parseTheme } from '../core/schema'
+// @ts-expect-error a plain script it shares with the wallpaper converter, with no types
+import { makeDefault } from '../skills/make-live-wallpaper/scripts/rules.mjs'
 import { idFor, infoOf, planRemove, removedEntries, removedName } from '../core/removal'
 import type { ThemeFileInfo } from '../core/removal'
 import type { Draft, Rule } from '../core/schema'
 
-export const VERSION = '0.12.0'
+export const VERSION = '0.13.0'
 export type Tier2State = 'unsupported' | 'missing' | 'restart' | 'active'
 export type Tier2 = { state: Tier2State; slot?: string }
 
@@ -141,37 +143,8 @@ export async function writeHealth($: EngineInterface, slot: string, health: Heal
   await $.fs.write(path, text)
 }
 
-async function userEnvIsSet($: EngineInterface, os: OS) {
-  const { stdout } = os === 'windows'
-    ? await $.process.run(['powershell', '-NoProfile', '-NonInteractive', '-Command',
-      "[Environment]::GetEnvironmentVariable('REACT_PROFILE','User')"])
-    : await $.process.run(['launchctl', 'getenv', 'REACT_PROFILE'])
-  return stdout.trim() === '1'
-}
-
 const AGENT = 'com.prism-themes.react-profile'
 const agentFile = (home: string) => join(home, 'Library', 'LaunchAgents', `${AGENT}.plist`)
-const AGENT_PLIST = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>${AGENT}</string>
-  <key>ProgramArguments</key>
-  <array><string>/bin/launchctl</string><string>setenv</string><string>REACT_PROFILE</string><string>1</string></array>
-  <key>RunAtLoad</key><true/>
-</dict>
-</plist>
-`
-
-async function setUserEnv($: EngineInterface, os: OS) {
-  if (os === 'windows') {
-    return (await $.process.run(['powershell', '-NoProfile', '-NonInteractive', '-Command',
-      "[Environment]::SetEnvironmentVariable('REACT_PROFILE','1','User')"])).exitCode
-  }
-  await $.fs.write(agentFile((await $.env.get('HOME'))!), AGENT_PLIST)
-  return (await $.process.run(['launchctl', 'setenv', 'REACT_PROFILE', '1'])).exitCode
-}
-
 async function clearUserEnv($: EngineInterface, os: OS) {
   if (os === 'windows') {
     await $.process.run(['powershell', '-NoProfile', '-NonInteractive', '-Command',
@@ -351,6 +324,22 @@ export async function prismHome($: EngineInterface) {
   return home ? join(home, '.claude', 'prism-themes') : undefined
 }
 
+/**
+ * Makes a theme the one new sessions start with: the rule without a condition in rules.json (added last when there is
+ * none). Rules by folder or time of day stay and still come first (`others`). A file that cannot be read as rules is
+ * left alone, with the reason in `error`.
+ */
+export async function setDefaultTheme($: EngineInterface, id: string): Promise<{ rules?: Rule[]; others?: boolean; error?: string }> {
+  const home = await prismHome($)
+  if (!home) return { error: 'no home folder found' }
+  const path = join(home, 'rules.json')
+  const old = (await $.fs.exists(path)) ? await readText($, path) : undefined
+  const next = makeDefault(old, id) as { text?: string; others?: boolean; error?: string }
+  if (next.error) return { error: next.error }
+  if (next.text !== undefined) await $.fs.write(path, next.text)
+  return { rules: parseRules(JSON.parse(next.text ?? old ?? '[]')).rules, others: next.others }
+}
+
 export type Problem = { file: string; errors: string[]; warnings: string[] }
 export type Library = { dir?: string; themes: Theme[]; problems: Problem[]; rules: Rule[]; ruleErrors: string[] }
 
@@ -429,32 +418,6 @@ export async function importV1($: EngineInterface, from: string): Promise<string
     out.push(`${e.name}: imported as ${String(file.id)}${notes.length ? ` (${notes.join('; ')})` : ''}`)
   }
   return out.length ? out : [`No .json themes in ${from}`]
-}
-
-/** C8: write our files into the slot found by C1 and record exactly what we changed. */
-export async function install($: EngineInterface, d: Discovery, payload: Payload | Record<string, never>): Promise<Outcome> {
-  const slot = slotOf(d)
-  if (!d.os || !slot || !d.userData) return { ok: false, message: 'Could not find Claude Desktop\'s data folder. Is the app running?' }
-  const extensions = join(d.userData, 'extensions')
-  const before = await readRecord($, slot)
-  const extensionsExisted = before ? before.extensionsExisted : await $.fs.exists(extensions)
-  const slotExisted = before ? before.slotExisted : await $.fs.exists(slot)
-  const envWasSet = await userEnvIsSet($, d.os)
-  const setEnv = before?.setEnv || !envWasSet
-
-  const manifest = await readJson<Manifest>($, join(slot, 'manifest.json'))
-  await $.fs.write(join(slot, OUR_JS), await assembleScript($))
-  await writePayload($, slot, payload)
-  await $.fs.write(join(slot, 'manifest.json'), JSON.stringify(withOurs(manifest, VERSION), null, 2))
-  if (!envWasSet && (await setUserEnv($, d.os)) !== 0) {
-    return { ok: false, message: 'The extension is copied, but REACT_PROFILE=1 could not be set.' }
-  }
-  const record: InstallRecord = {
-    version: VERSION, installedAt: await $.clock.now(), userData: d.userData, setEnv, slotExisted, extensionsExisted,
-  }
-  await $.fs.write(join(slot, OUR_RECORD), JSON.stringify(record, null, 2))
-  const quit = d.os === 'windows' ? 'also from the system tray' : 'Cmd+Q'
-  return { ok: true, message: `Installed. Quit Claude Desktop fully (${quit}) and open it again.` }
 }
 
 /** C8: undo what the install record says we did, and leave everything else in the slot alone. */

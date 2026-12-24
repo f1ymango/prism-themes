@@ -27,12 +27,12 @@ function grid(rgb, W, H, gw, gh) {
 }
 const q6 = (v, step, mid) => Math.min(63, Math.max(0, Math.round(v / step) + mid))
 
-/** the preview's words: { [word index]: value } (header mark included) */
-export function thumbWords(rgb, W, H) {
+/** the preview's words: { [word index]: value } (header mark included); the luma starts at word ty, the chroma 40 on */
+export function thumbWords(rgb, W, H, ty = TY0) {
   const out = { 11: THB }
-  grid(rgb, W, H, TW, TH).forEach(([y], t) => { const w = TY0 + (t >> 2); out[w] = (out[w] ?? 0) | (q6(y - 2, 4, 0) << (18 - 6 * (t & 3))) })
+  grid(rgb, W, H, TW, TH).forEach(([y], t) => { const w = ty + (t >> 2); out[w] = (out[w] ?? 0) | (q6(y - 2, 4, 0) << (18 - 6 * (t & 3))) })
   grid(rgb, W, H, CW, CH).forEach(([, co, cg], t) => {
-    const w = TC0 + (t >> 1); out[w] = (out[w] ?? 0) | (((q6(co, 4, 32) << 6) | q6(cg, 4, 32)) << (t & 1 ? 0 : 12))
+    const w = ty + 40 + (t >> 1); out[w] = (out[w] ?? 0) | (((q6(co, 4, 32) << 6) | q6(cg, 4, 32)) << (t & 1 ? 0 : 12))
   })
   return out
 }

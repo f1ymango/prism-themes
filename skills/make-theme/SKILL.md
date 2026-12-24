@@ -47,7 +47,8 @@ Do not write into the themes folder before the person approves a draft.
 2. A background file can stay where it is (use its absolute path in `background.file`), or be copied beside the
    theme (use its bare file name). Never copy large videos without asking.
 3. Tell the person to open `/prism` and pick it under **Yours**, and that `/prism doctor` lists any problems with
-   the file. A background needs the extension (`/prism` → **Install extension**).
+   the file. A gradient or an SVG (at most 131,072 characters) is drawn as it is.
+   Claude Desktop does not draw a picture or video file: use the `make-live-wallpaper` skill for those.
 
 ## The theme file (schema 2)
 
@@ -74,6 +75,7 @@ Do not write into the themes folder before the person approves a draft.
   // "background": { "file": "koi.mp4", "fit": "cover", "dim": 0.3, "interval": 60 },
 
   "panels": "glass",                   // side panels over the background: glass, clear or solid
+  "panelColor": "#1d3a36",              // optional: colour of the glass panels; a dark one that suits the background's sides
   "status": { "idle": "◌", "tool": "◌ {tool}…", "error": "◌ {tool} failed", "done": "◎ done" },
   "css": "koi-evening.css",            // optional stylesheet beside the theme
 
@@ -139,13 +141,15 @@ Prefer the palette, typography and shape layers.
 ## Selection rules (optional)
 
 `rules.json` in the parent folder (`.claude\prism-themes\rules.json`) picks themes automatically. The first rule that
-matches wins, and the person's own pick in `/prism` overrides rules for that session:
+matches wins, and the person's own pick in `/prism` overrides rules for that session. A pick also becomes the
+default for new sessions: the rule with no `when`, last in the list:
 
 ```json
 [
   { "when": { "project": "C:/Projects/my-app*", "time": "19:00-07:00" }, "use": "harbor" },
   { "when": { "project": "C:/Projects/my-app*" }, "use": "parchment" },
-  { "when": { "time": "22:00-06:00" }, "use": "dusk" }
+  { "when": { "time": "22:00-06:00" }, "use": "dusk" },
+  { "use": "rain" }
 ]
 ```
 

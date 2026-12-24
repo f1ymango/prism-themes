@@ -5,11 +5,14 @@
 //   node pipeline.mjs run <dir> [--to <stage>] [--from <stage>] [options]
 //                                     run the stages that are not done or whose inputs changed (up to theme)
 //   node pipeline.mjs status <dir>    what each stage decided, and what to do next
-//   node pipeline.mjs install <dir> [--force]   copy the theme into ~/.claude/prism-themes (backs up what it replaces)
+//   node pipeline.mjs install <dir> [--force] [--default on|off]   copy the theme into ~/.claude/prism-themes (backs up
+//                                     what it replaces) and make it the default theme (--default off: leave the default)
 //
 // Options (remembered in <dir>/pipeline.json; changing one reruns the stages that use it and everything after):
 //   --name "<Theme name>"   --loop <seconds>|auto|whole   --max <seconds to read, 40>   --motion-words <n, 1008>
 //   --motion-v1 on|off      --quick on|off (encode fast with a fixed quantiser, for checking; off for the real thing)
+//   --hd on|off             (on, the default on Windows: also encode the 1920 x 1140 keyframe, live/<id>-hd.svg, which /prism set live.page hd
+//                            plays; about twice as long again. Windows and a fast GPU)
 //   --layers auto|off|mask  (auto: find parts that move over what is behind them; mask: use work/layers/mask.png as
 //                            painted by hand)
 //   --light auto|off        (auto: add a brightness term for light the motion cannot draw, when it pays for its words)
@@ -25,10 +28,12 @@ import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { writePNG } from './png.mjs'
+import { makeDefault } from './rules.mjs'
+import { paneColour } from './panes.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const STAGES = ['probe', 'keyframe', 'frames', 'loop', 'motion', 'layers', 'light', 'encode', 'theme']
-const DEFAULTS = { name: null, loop: 'auto', max: 40, 'motion-words': 1008, 'motion-v1': 'off', layers: 'auto', light: 'auto', quick: 'off' }
+const DEFAULTS = { name: null, loop: 'auto', max: 40, 'motion-words': 1008, 'motion-v1': 'off', layers: 'auto', light: 'auto', quick: 'off', hd: process.platform === 'win32' ? 'on' : 'off' } // only Windows plays the HD picture
 const MW = 320, MH = 190, FPS = 12, S = MW * MH
 const CROP = "crop='min(iw,ih*800/475)':'min(ih,iw*475/800)'"
 
@@ -80,7 +85,7 @@ const save = (dir, st) => writeFileSync(statePath(dir), JSON.stringify(st, null,
 const hash = v => createHash('sha1').update(JSON.stringify(v)).digest('hex').slice(0, 12)
 
 // What each stage reads: the options it uses and the stages before it. A stage is stale when this changes.
-const USES = { probe: [], keyframe: [], frames: ['max'], loop: ['loop'], motion: ['motion-words', 'motion-v1'], layers: ['layers', 'motion-words'], light: ['light'], encode: ['quick'], theme: ['name'] }
+const USES = { probe: [], keyframe: [], frames: ['max'], loop: ['loop'], motion: ['motion-words', 'motion-v1'], layers: ['layers', 'motion-words'], light: ['light'], encode: ['quick', 'hd'], theme: ['name'] }
 const UP = { probe: [], keyframe: ['probe'], frames: ['probe'], loop: ['frames'], motion: ['loop'], layers: ['keyframe', 'motion'], light: ['motion', 'layers'], encode: ['keyframe', 'motion', 'layers', 'light'], theme: ['encode'] }
 function fingerprint(st, s) {
   const inputStamp = st.input && existsSync(st.input) ? statSync(st.input).mtimeMs + ':' + statSync(st.input).size : 'missing'
@@ -240,14 +245,25 @@ const run = {
     const svgP = join(st.dir, 'live', `${st.id}-key.svg`), pngP = join(st.dir, 'preview.png'), quick = st.options.quick === 'on'
     console.log(`  encoding the keyframe${quick ? ' (quick)' : ': a few minutes (longer on a machine with few cores)'}...`)
     const pack = st.stages.light?.facts?.used ? W(st, 'pack.light.json') : st.stages.layers?.facts?.used ? W(st, 'pack.layers.json') : W(st, 'pack.json')
-    const out = await nodeScript(log, 'ka2-enc.mjs', [W(st, 'ref.rgb'), '1920', '1140', pack, svgP, pngP], { stage: 'encode', env: { CAP: '255', QTAB: join(here, 'q20-14.json'), ...(quick ? { FIXS: '1.8' } : {}) } })
-    const m = out.match(/decode mismatches (\d+), PSNR ([\d.]+) dB/)
-    if (!m) throw new Problem('The encoder finished without its final check line.', 'See logs/encode.log.')
-    if (+m[1] !== 0) throw new Problem(`The encoded keyframe does not decode exactly (${m[1]} mismatches): the file would draw wrongly.`, 'This is a codec bug, not something an option fixes. Keep logs/encode.log and work/ for whoever looks at it.')
-    const p = readFileSync(pngP + '.rgb'), t = new Uint8Array(640 * 380 * 3)
-    for (let y = 0; y < 380; y++) for (let x = 0; x < 640; x++) for (let c = 0; c < 3; c++) t[(y * 640 + x) * 3 + c] = p[((y * 3) * 1920 + x * 3) * 3 + c]
+    // the usual 1280 x 760 keyframe, then with --hd on the 1920 x 1140 one beside it
+    const encode = async (svg, png, env, what) => {
+      const out = await nodeScript(log, 'ka2-enc.mjs', [W(st, 'ref.rgb'), '1920', '1140', pack, svg, png], { stage: 'encode', env: { CAP: '255', QTAB: join(here, 'q20-14.json'), ...(quick ? { FIXS: '1.8' } : {}), ...env } })
+      const m = out.match(/decode mismatches (\d+), PSNR ([\d.]+) dB/)
+      if (!m) throw new Problem(`The encoder finished without its final check line (${what}).`, 'See logs/encode.log.')
+      if (+m[1] !== 0) throw new Problem(`The encoded keyframe (${what}) does not decode exactly (${m[1]} mismatches): the file would draw wrongly.`, 'This is a codec bug, not something an option fixes. Keep logs/encode.log and work/ for whoever looks at it.')
+      return +m[2]
+    }
+    const psnr = await encode(svgP, pngP, { HD: '0' }, '1280 x 760')
+    const hdSvg = join(st.dir, 'live', `${st.id}-hd.svg`), hdPng = join(st.dir, 'preview-hd.png'), hd = st.options.hd === 'on'
+    if (!hd && existsSync(hdSvg)) unlinkSync(hdSvg) // one from an earlier run with --hd on
+    if (hd) console.log('  encoding the 1920 x 1140 keyframe...')
+    const hdPsnr = hd ? await encode(hdSvg, hdPng, { HD: '1' }, '1920 x 1140') : 0
+    // the encoder writes the decoded picture at the codec's own size, not the keyframe's 1920 x 1140
+    const DW = 1280, DH = 760, p = readFileSync(pngP + '.rgb'), t = new Uint8Array(640 * 380 * 3)
+    if (p.length !== DW * DH * 3) throw new Problem(`The decoded picture is ${p.length} bytes, not ${DW} x ${DH} RGB.`, 'ka2-enc.mjs and pipeline.mjs disagree on the picture size: use both from the same Prism version.')
+    for (let y = 0; y < 380; y++) for (let x = 0; x < 640; x++) for (let c = 0; c < 3; c++) t[(y * 640 + x) * 3 + c] = p[((y * 2) * DW + x * 2) * 3 + c]
     writePNG(R(st, 'decoded.png'), 640, 380, t)
-    return { summary: [`Encoded${quick ? ' quickly (--quick on: for checking only; run with --quick off for the real theme)' : ''}: ${(statSync(svgP).size / 1e6).toFixed(2)} MB, ${(+m[2]).toFixed(2)} dB against the keyframe, decodes exactly.`, 'decoded.png is what Desktop will show (full size: preview.png). Compare it with keyframe.png.'], images: ['decoded.png'], facts: { psnr: +m[2], quick } }
+    return { summary: [`Encoded${quick ? ' quickly (--quick on: for checking only; run with --quick off for the real theme)' : ''}: ${(statSync(svgP).size / 1e6).toFixed(2)} MB, ${psnr.toFixed(2)} dB against the keyframe, decodes exactly.`, ...(hd ? [`And at 1920 x 1140 (live/${st.id}-hd.svg, for /prism set live.page hd): ${hdPsnr.toFixed(2)} dB, decodes exactly; preview-hd.png shows it.`] : []), 'decoded.png is what Desktop will show (full size: preview.png). Compare it with keyframe.png.'], images: ['decoded.png'], facts: { psnr, quick, ...(hd ? { hdPsnr } : {}) } }
   },
 
   async theme(st) {
@@ -265,11 +281,12 @@ const run = {
     const bgFile = `${st.id}${extname(st.input).toLowerCase()}`
     copyFileSync(st.input, join(st.dir, 'themes', bgFile))
     const name = st.options.name ?? st.id.replace(/(^|-)(\w)/g, (_, s, c) => (s ? ' ' : '') + c.toUpperCase())
+    const pane = paneColour(fin, 1280, 760)
     const theme = {
       schema: 2, id: st.id, name, tagline: 'Live wallpaper',
       palette: { light: { bg: hex(mix(light, [255, 255, 255], 0.7)), text: '#1c1c1e', accent: hex(accentL) }, dark: { bg: hex(mix(dark, [0, 0, 0], 0.55)), text: '#ececee', accent: hex(accentD) } },
       background: { file: bgFile, fit: 'cover', dim: 0.4 },
-      panels: 'glass',
+      panels: 'glass', panelColor: pane.color,
     }
     writeFileSync(join(st.dir, 'themes', `${st.id}.json`), JSON.stringify(theme, null, 2) + '\n')
     const loopS = st.stages.loop?.facts?.loopS ?? 8
@@ -290,7 +307,7 @@ come back: Claude Desktop pauses wallpapers for a while after an unclean stop, a
 /prism startlog shows what happened at start-up, if something looks wrong.
 `)
     const sw = c => `\`${c}\``
-    return { summary: [`Theme "${name}" (${st.id}): dark ${sw(theme.palette.dark.bg)} / accent ${sw(theme.palette.dark.accent)}, light ${sw(theme.palette.light.bg)} / accent ${sw(theme.palette.light.accent)}.`, `The wallpaper itself is copied as the theme's plain background (shown where the live keyframe cannot run). INSTALL.txt says how to install by hand.`] }
+    return { summary: [`Theme "${name}" (${st.id}): dark ${sw(theme.palette.dark.bg)} / accent ${sw(theme.palette.dark.accent)}, light ${sw(theme.palette.light.bg)} / accent ${sw(theme.palette.light.accent)}.`, `Side panels: ${sw(pane.color)}, from the picture's sides (white text on them has a contrast of at least ${(Math.floor(pane.contrast * 10) / 10).toFixed(1)}).`, `The wallpaper itself is copied as the theme's plain background (shown where the live keyframe cannot run). INSTALL.txt says how to install by hand.`] }
   },
 }
 
@@ -316,19 +333,21 @@ function status(st, why) {
   }
   if (st.stages.install) lines.push(`  ${'install'.padEnd(9)} ${st.stages.install.status}: ${st.stages.install.summary?.[0] ?? st.stages.install.error ?? ''}`)
   const failed = STAGES.find(s => st.stages[s]?.status === 'failed'), todo = STAGES.find(s => !st.stages[s] || st.stages[s].fp !== fingerprint(st, s))
-  const next = failed ? `fix what the ${failed} stage says (REPORT.md), then: node pipeline.mjs run ${st.dir}` : todo ? `node pipeline.mjs run ${st.dir}` : st.stages.install?.status === 'done' ? `in Claude Desktop: quit fully, restart, then /prism use ${st.id}` : `check REPORT.md, then: node pipeline.mjs install ${st.dir}`
+  const next = failed ? `fix what the ${failed} stage says (REPORT.md), then: node pipeline.mjs run ${st.dir}` : todo ? `node pipeline.mjs run ${st.dir}` : st.stages.install?.status === 'done' ? `in Claude Desktop: /prism reload, then /prism use ${st.id}` : `check REPORT.md, then: node pipeline.mjs install ${st.dir}`
   console.log(`${why ?? 'status'} of ${st.dir}\n${lines.join('\n')}\nnext: ${next}`)
 }
 
 // --- install -----------------------------------------------------------------------------------------------------
-function install(st, force) {
+function install(st, force, asDefault) {
   if (STAGES.some(s => st.stages[s]?.status !== 'done' || st.stages[s].fp !== fingerprint(st, s))) throw new Problem('The theme is not finished yet.', `Run the stages first: node pipeline.mjs run ${st.dir}`)
   if (st.stages.encode.facts?.quick && !force) throw new Problem('This keyframe was encoded with --quick on (a check copy, visibly worse).', `Rerun with --quick off for the real one (node pipeline.mjs run ${st.dir} --quick off), or install it anyway with --force.`)
   const home = process.env.PRISM_HOME ?? join(homedir(), '.claude', 'prism-themes')
-  if (!existsSync(home)) throw new Problem(`Prism's folder ${home} does not exist yet.`, 'Install the prism-themes plugin in Claude Desktop and open /prism once (that makes the folder), then run install again.')
+  // on a new PC the folder is not there yet; make it, but only where Claude Code already keeps its own files
+  if (!existsSync(dirname(home))) throw new Problem(`${dirname(home)} does not exist, so there is nowhere to put Prism's folder.`, 'Install Claude Desktop and the prism-themes plugin first, then run install again.')
+  const fresh = !existsSync(home)
   const bgFile = JSON.parse(readFileSync(join(st.dir, 'themes', `${st.id}.json`), 'utf8')).background.file
-  const files = [['live', `${st.id}-key.svg`], ['themes', `${st.id}.json`], ['themes', bgFile]]
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19), lines = []
+  const files = [['live', `${st.id}-key.svg`], ...['page', 'hd'].map(k => `${st.id}-${k}.svg`).filter(f => existsSync(join(st.dir, 'live', f))).map(f => ['live', f]), ['themes', `${st.id}.json`], ['themes', bgFile]]
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19), lines = fresh ? ["Made Prism's folder (the prism-themes plugin must be installed for the theme to show)"] : []
   for (const [d, f] of files) {
     mkdirSync(join(home, d), { recursive: true })
     const to = join(home, d, f)
@@ -338,7 +357,18 @@ function install(st, force) {
     copyFileSync(join(st.dir, d, f), to)
   }
   const copied = files.filter(([d, f]) => !lines.includes(`${d}/${f} was already there, unchanged`)).map(([d, f]) => `${d}/${f}`)
-  return { summary: [copied.length ? `Copied into ${home}: ${copied.join(', ')}.` : `Nothing to copy: ${home} already has this theme.`, ...lines, `Now in Claude Desktop: Windows needs Transparency effects and Animation effects on (Settings); quit Desktop fully, start it again, and type /prism use ${st.id}.`] }
+  const def = asDefault ? setDefault(home, st.id, stamp) : `The default theme was left as it is (--default off).`
+  return { summary: [copied.length ? `Copied into ${home}: ${copied.join(', ')}.` : `Nothing to copy: ${home} already has this theme.`, ...lines, def, `Now in Claude Desktop: type /prism reload, then /prism use ${st.id}. Windows needs Transparency effects and Animation effects on (Settings).`, ...(existsSync(join(st.dir, 'live', `${st.id}-hd.svg`)) ? ['For the HD picture, once: /prism set live.page hd (needs a fast GPU; /prism set live.page off if it shows dots or a flat colour).'] : []), 'If you set panels.color yourself, /prism reset panels.color lets each theme use its own.'] }
+}
+/** the theme new sessions start with: rules.json, the old one kept beside it; a file that cannot be read is left alone */
+function setDefault(home, id, stamp) {
+  const p = join(home, 'rules.json'), old = existsSync(p) ? readFileSync(p, 'utf8') : undefined, r = makeDefault(old, id)
+  if (r.error) return `The default theme was not changed: ${r.error}. Fix it, then run install again.`
+  const first = r.others ? ' Your rules by folder or time of day still come first.' : ''
+  if (r.text === undefined) return `${id} was already the default theme.${first}`
+  if (old !== undefined) copyFileSync(p, `${p}.bak-${stamp}`)
+  writeFileSync(p, r.text)
+  return `${id} is now the default theme${r.was ? ` (it was ${r.was})` : ''}.${first}`
 }
 
 // --- main --------------------------------------------------------------------------------------------------------
@@ -390,8 +420,9 @@ async function main() {
   }
   if (cmd === 'status') { const st = load(resolve(pos[0] ?? '')); st.dir = resolve(pos[0]); status(st); return }
   if (cmd === 'install') {
+    if (flags.default !== undefined && !['on', 'off'].includes(flags.default)) throw new Problem('--default is on or off.', '')
     const st = load(resolve(pos[0] ?? '')); st.dir = resolve(pos[0])
-    try { st.stages.install = { status: 'done', at: new Date().toISOString(), ...install(st, flags.force === 'on') } }
+    try { st.stages.install = { status: 'done', at: new Date().toISOString(), ...install(st, flags.force === 'on', flags.default !== 'off') } }
     catch (e) { st.stages.install = { status: 'failed', error: e.message, hint: e.hint }; save(st.dir, st); writeReport(st); throw e }
     save(st.dir, st); writeReport(st)
     for (const l of st.stages.install.summary) console.log(l)
@@ -401,11 +432,11 @@ async function main() {
 }
 function setOptions(st) {
   for (const [k, v] of Object.entries(flags)) {
-    if (['out', 'to', 'from', 'force'].includes(k)) continue
+    if (['out', 'to', 'from', 'force', 'default'].includes(k)) continue
     if (!(k in DEFAULTS)) throw new Problem(`Unknown option --${k}.`, `Options: ${Object.keys(DEFAULTS).map(k => '--' + k).join(', ')}.`)
     if (k === 'loop' && !/^(auto|whole|\d+(\.\d+)?)$/.test(v)) throw new Problem(`--loop ${v} is not a loop length.`, 'Give seconds (e.g. 8 or 7.5), auto, or whole.')
     if ((k === 'max' || k === 'motion-words') && !(+v > 0)) throw new Problem(`--${k} needs a positive number.`, '')
-    if ((k === 'quick' || k === 'motion-v1') && !['on', 'off'].includes(v)) throw new Problem(`--${k} is on or off.`, '')
+    if ((k === 'quick' || k === 'hd' || k === 'motion-v1') && !['on', 'off'].includes(v)) throw new Problem(`--${k} is on or off.`, '')
     if (k === 'layers' && !['auto', 'off', 'mask'].includes(v)) throw new Problem(`--layers is auto, off or mask.`, '')
     if (k === 'light' && !['auto', 'off'].includes(v)) throw new Problem(`--light is auto or off.`, '')
     st.options[k] = k === 'max' || k === 'motion-words' ? +v : v

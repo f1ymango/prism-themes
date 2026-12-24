@@ -23,6 +23,13 @@ off another GPU. The live keyframe's data travels as an animated Svg, and the pa
 the player, which keeps it drawing. `/prism motion off` holds the picture still but does not lower this. It stops when
 the window is minimised or hidden. *Workaround:* a static theme on battery.
 
+**The side panels never go fully clear.** In dark mode Desktop paints them with 74% of the glass tint (88% in light mode)
+over at least 56 px of blur, and drops any transparency in the tint colour, so `panels.style clear`, `panels.tint` and
+`panels.blur` only change the middle of the window (measured on Desktop 19.39161). *Workaround:* a
+live wallpaper converted with 0.12.2 or later brings a panel colour taken from its picture, so the panels blend in. For
+other themes, `/prism set panels.color` with a dark colour from the background, such as `#2e3a4c`, does the same. A colour
+too light for dark mode makes Desktop paint the panels solid.
+
 **Dragging the window's size stretches the wallpaper until you let go.** The player pauses around a resize and shows
 its last frame scaled. It is correct again on release.
 
@@ -44,6 +51,15 @@ Desktop's rules.
 data channel (16.5 s of changes, then 20 s still, repeating). Desktop shows the bare Svg when it refuses or stops a
 shader, during a rest after a quick restart, and on GPUs too weak for the shader. Only a few hundred characters are
 free in the Svg, enough for a colour gradient, not a picture.
+
+**With `live.page` on or hd, a slow GPU shows coloured dots and a small window a flat colour.** The dots are the page the
+shader reads. A plugin learns neither the window's size nor whether its shader runs, so Prism cannot switch by itself.
+The flat colour goes once the window is large enough (about 1100 x 700 for `on`, 1200 x 750 for `hd`). *Workaround:*
+`/prism set live.page off`, which is the default.
+
+**A very detailed wallpaper converted before 0.12.0 can have black or wrong blocks towards the right of some rows.** The
+player keeps 4096 decoding steps for each row of blocks, and the converter did not count them. *Fix:* convert it again with
+0.12.0 or later.
 
 **Content that appears cannot be drawn, and straight lines near it can bend.** The motion warps one keyframe. A
 curtain sliding over a window or hair uncovering a wall shows things the keyframe does not have, and the warp
