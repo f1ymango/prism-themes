@@ -1,6 +1,6 @@
 export const surfaceRoles = {
   main: 'main[data-app-shell-main-surface="default"],main[class^="MainContentSurface-"],main[class*=" MainContentSurface-"]',
-  backing: '[data-app-shell-workspace="true"] > [data-app-shell-surface-backing="true"]',
+  backing: ':is([data-app-shell-workspace="true"],[data-app-shell-page-surface="true"]) > [data-app-shell-surface-backing="true"]',
   exclude: '[role="dialog"],[aria-modal="true"],pre,code',
   title: [
     '[class*="MainContentTopFade-"]',
@@ -20,7 +20,9 @@ export function inspectSurfaces(roles, owner) {
   const result = {};
   for (const role of ['main', 'backing', 'title', 'footer']) {
     const decoration = Array.isArray(roles[role]);
-    const selector = decoration ? roles[role].join(',') : roles[role];
+    // Detect an unfamiliar parent without granting it styling privileges.
+    const selector = role === 'backing' ? '[data-app-shell-surface-backing="true"]'
+      : decoration ? roles[role].join(',') : roles[role];
     let count = 0, blocked = 0;
     for (const node of root?.querySelectorAll(selector) ?? []) {
       const rect = node.getBoundingClientRect(), style = getComputedStyle(node);
@@ -29,9 +31,15 @@ export function inspectSurfaces(roles, owner) {
       if (!decoration && (rect.width < innerWidth * .3 || rect.height < innerHeight * .5)) continue;
       count++;
       const clear = css => css.backgroundColor === 'rgba(0, 0, 0, 0)' && css.backgroundImage === 'none';
-      if (decoration ? [style, getComputedStyle(node,'::before'), getComputedStyle(node,'::after')]
-          .some(css => !clear(css) || css.boxShadow !== 'none')
-          : !clear(style) || node.getAttribute('data-prism-wallpaper-surface') !== owner) blocked++;
+      const layers = [style];
+      if (decoration || role === 'backing') {
+        for (const pseudo of ['::before','::after']) {
+          const css = getComputedStyle(node, pseudo);
+          if (css.content !== 'none' && css.display !== 'none') layers.push(css);
+        }
+      }
+      if (layers.some(css => !clear(css) || (decoration && css.boxShadow !== 'none')) ||
+          (!decoration && node.getAttribute('data-prism-wallpaper-surface') !== owner)) blocked++;
     }
     result[role] = { count, blocked, status: blocked ? 'fail' : count ? 'pass' : 'unobserved' };
   }
@@ -45,6 +53,7 @@ export function wallpaperStyle(runId, theme = null, roles = surfaceRoles) {
   const root = `html[data-prism-wallpaper="${runId}"]`;
   const exclude = ':not([role="dialog"],[aria-modal="true"],[role="dialog"] *,[aria-modal="true"] *)';
   const scope = selectors => selectors.map(selector => `${root} #root ${selector}${exclude}`).join(',\n');
+  const backing = `${root} #root ${roles.backing}[data-prism-wallpaper-surface="${runId}"]`;
   const fade = scope([...roles.title, ...roles.footer]);
   const panels = scope([
     '[data-summary-panel-variant="summary"]',
@@ -69,6 +78,7 @@ ${root} #root :is(button,input,textarea,select,a):focus-visible{outline-color:va
 ${panels}{border-radius:${theme.radius}px!important;border-color:color-mix(in srgb,var(--prism-theme-accent) 35%,transparent)!important}` : '';
   return `${root}{isolation:isolate!important;--prism-wallpaper-panel-tint:${tint}}
 ${root} [data-prism-wallpaper-surface="${runId}"]{background-color:transparent!important}
+${backing},${backing}::before,${backing}::after{background-color:transparent!important;background-image:none!important}
 ${fade},${fadePseudo}{background-color:transparent!important;background-image:none!important;box-shadow:none!important}
 ${panels}{background-color:var(--prism-wallpaper-panel-tint)!important}
 ${theme ? '' : `${scope(['[data-composer-layout][data-composer-surface-variant="default"][data-composer-dark]'])}{background-color:rgba(24,24,24,.65)!important}`}
