@@ -101,7 +101,7 @@ paints the colours and the backdrop.
   palette, the font (as the nearest generic font: sans, serif, mono, code or cursive) and the corners, and a theme
   file can override any part of it (`style`, see the make-theme skill). Every text colour Prism sets sits on an
   opaque fill of its own, so it stays readable over a backdrop. A Claude Code that does not take `style` gets the
-  theme without it, and `/prism doctor` says so. `/prism set style off` keeps the app's own look for these.
+  theme without it, and `/prism doctor` says so. `/prism set messages.style off` keeps the app's own look for these.
 - **Backdrops**: every shape of the call so far is supported: `scene` with `overrideColorScheme` (2.1.323 and later),
   `id` with `colorScheme` (2.1.319 and later), and `$.ui.backdrop` (earlier).
 
@@ -142,9 +142,9 @@ They apply on top of whichever theme is on, and stay when you switch themes.
 | `background.fit` | cover, contain | the theme's | fill the window, or show the whole picture |
 | `background.interval` | 5–3600 s | the theme's | seconds per picture in a slideshow |
 | `text.halo` | 0–20 px | 8 | glow around text over a background (0 turns it off) |
+| `messages.style` | theme, off | theme | the theme's fonts, message boxes and tool rows, drawn by the desktop app; `off` keeps the app's own |
 | `live.page` | on, hd, off | off | live wallpapers read from a still page of Braille glyphs. Windows and a fast GPU: on a slow one the page shows as coloured dots, so set it back to `off`. `hd` plays the sharper 1920 x 1140 picture of a wallpaper that has one (the converter makes it on Windows unless told `--hd off`), in a window of about 1200 x 750 or more, and is `on` for the others. `on` plays the usual picture, in about 1100 x 700 or more; a wallpaper made before this needs `repack.mjs` (in the converter's `scripts/`) once. In a smaller window only a flat colour shows until the window is made larger |
 | `reactions` | on, off | on | composer glow while a tool runs, shake on errors, edge glow while waiting |
-| `style` | on, off | on | the theme's fonts, message boxes and tool rows, drawn by the desktop app |
 
 Shortcuts: `/prism glass`, `blur`, `panels`, `dim`, `fit` and `every` set `panels.tint`, `panels.blur`,
 `panels.style`, `background.dim`, `background.fit` and `background.interval`. For crisp panels like a sheet of

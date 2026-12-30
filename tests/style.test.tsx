@@ -180,8 +180,8 @@ test('theme.set carries the style beside the colours and the scene, and the colo
   expect(last.colors.inputs.dark['bg-user-message']).toBe(messageTokens(dusk.palette)['bg-user-message'])
   expect((last.backdrop as { scene: string }).scene).toBe('prism-gradient-dusk')
   expect((await run($, 'doctor')).includes('official style (messages, headings, tool rows): sent to the desktop app')).toBe(true)
-  // /prism set style off: the app's own message look, and no message colours either
-  await run($, 'set style off')
+  // /prism set messages.style off: the app's own message look, and no message colours either
+  await run($, 'set messages.style off')
   const off = calls.at(-1) as { style?: unknown; colors: { inputs: { dark: Record<string, string> } } }
   expect(off.style).toBe(undefined)
   expect(off.colors.inputs.dark['bg-user-message']).toBe(undefined)

@@ -32,6 +32,10 @@ test('settings: keys, shortcuts and values are checked, with units allowed', asy
 test('settings: stored values are cleaned, and the older separate values move in', async () => {
   expect(cleanSettings({ 'panels.blur': 0, 'panels.tint': 7, 'made.up': 1, reactions: 'off' })).toEqual({ 'panels.blur': 0, reactions: 'off' })
   expect(cleanSettings('nope')).toEqual({})
+  // messages.style was `style` (on, off) up to 0.13.1
+  expect(cleanSettings({ style: 'off' })).toEqual({ 'messages.style': 'off' })
+  expect(cleanSettings({ style: 'on' })).toEqual({})
+  expect(cleanSettings({ style: 'off', 'messages.style': 'theme' })).toEqual({ 'messages.style': 'theme' })
   expect(migrateLegacy({ panels: 'glass', panelTint: 0.55, panelBlur: 0 })).toEqual({ 'panels.style': 'glass', 'panels.tint': 0.55, 'panels.blur': 0 })
   expect(migrateLegacy({})).toEqual({})
   expect(changedSummary({ 'panels.blur': 0, 'panels.tint': 0.55 })).toBe('panels.tint 0.55 · panels.blur 0px')

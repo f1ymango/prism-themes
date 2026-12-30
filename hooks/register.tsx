@@ -329,7 +329,7 @@ const palettesOf = (t: Theme) => (t.variants ? { ...t.variants } : { [modeOf(t.p
 
 /** The style sent with a theme: Prism's own from its palette, font and corners, with the theme file's laid over it. */
 function styleFor(t: Theme | undefined, s: Settings, backdrop: boolean, glass: Glass): ThemeStyle | undefined {
-  if (!t || choice(s, 'style') === 'off') return undefined
+  if (!t || choice(s, 'messages.style') === 'off') return undefined
   const own = deriveStyle({
     palettes: palettesOf(t), font: t.font, radius: t.radius?.base, backdrop, glassOpacity: glass === false ? 1 : glass.opacity,
   })
@@ -424,9 +424,10 @@ const COLORS_TEXT: Record<ColorsState, string> = {
   sent: 'sent to the desktop app, which paints them while it shows this session (the page steps aside then)',
 }
 
+const styleSent = () => styleState === 'sent'
 const styleText = () => styleState === 'sent'
   ? `sent to the desktop app with the theme${fontsCut ? ' (this Claude Code takes no font names, so its generic fonts draw instead)' : ''}`
-  : styleState === 'off' ? 'off (/prism set style on sends it)'
+  : styleState === 'off' ? 'off (/prism set messages.style theme sends it)'
     : styleState === 'older' ? 'not available: this Claude Code does not take a style yet'
       : styleState === 'none' ? 'none for this theme'
         : `refused, so the theme was set without it: ${styleState.refused}`
@@ -589,13 +590,13 @@ async function applyTheme($: EngineInterface, id: string) {
   // how the desktop app draws messages and tool rows (core/style.ts); an engine that refused it once gets none
   const style = styleTaken === false ? undefined : styleFor(t, s, !!scene, glass)
   const colors = t && colorsTaken !== false ? await guard($, 'colors', async () => officialColors(t, !!style), 'note') : undefined
-  styleState = !t ? 'none' : choice(s, 'style') === 'off' ? 'off' : styleTaken === false ? 'older' : 'none'
+  styleState = !t ? 'none' : choice(s, 'messages.style') === 'off' ? 'off' : styleTaken === false ? 'older' : 'none'
   officialSvg = nextSvg
   liveScene = nextLive
   if (scene || colors || style) {
     const res = await guard($, 'backdrop', () => setOfficialLook($, { colors, scene, glass, scheme: schemeFor(t), style }), 'note')
     if (liveScene) startNote($, `backdrop ${scene}: ${!res ? 'failed' : res.isDrawn ? 'drawn' : `not drawn (${res.reason ?? '?'})`}`)
-    if (res && (res.isDrawn || res.colors)) backdropSet = true
+    if (res && (res.isDrawn || res.colors || styleSent())) backdropSet = true
     colorsSent = !!res?.colors
     await update($, tier1, () => (!res ? { isDrawn: false, reason: `this Claude Code could not set one: ${failure('backdrop')}` }
       : !scene ? { isDrawn: false, reason: 'the theme has no backdrop the app can draw' }
