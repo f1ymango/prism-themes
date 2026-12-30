@@ -1,6 +1,12 @@
-// stream.mjs: the file. 'PV01', u16 frames, u8 gop, 2 x f32 deblock constants; the tables; per frame u16 step16 and u24 byte length; the frames' range-coded bytes.
-import { writeFileSync } from 'node:fs'
-import { NCTX, NSB } from './common.mjs'
+// stream.mjs: the words of a page (24 bits each):
+//   0 'PRV', 1 frames | slices << 12, 2 the stream's first word
+//   FR0 + d  frame d of the coding order: its slot << 20 | past reference's slot << 16 | other reference's << 12 | step in 1/16ths
+//   FR1 + d  its first coefficient, FR2 + d its first block (both counted over the whole loop); at d = n the totals
+//   DSP + f  the slot of the frame shown at tick f
+//   SL + 4 s  slice s: d << 10 | first block row << 5 | end row; its first bit in the stream; its first coefficient; its first block
+//   QM ..    the step map, 2 bits a 32 x 32 block, 12 a word, low bits first
+//   CT ..    each context's table offset (12 bits, 2 a word, high first), TB .. the tables' bytes, 3 a word, then the stream
+import * as C from './common.mjs'
 export function rangeEncoder(cdfs) {
   let low = 0n, R = 0xffffff, total = 24
   const norm = () => { let sh = 0; while (R < 0x800000) { R *= 2; sh++ } if (sh) { low <<= BigInt(sh); total += sh } }
@@ -8,19 +14,38 @@ export function rangeEncoder(cdfs) {
   return {
     letter(c, s) { const { cdf, last } = cdfs[c]; if (s > last || cdf[s + 1] === cdf[s]) throw new Error(`letter ${s} of ${c}`); const r = Math.floor(R / 256); span(r * cdf[s], s < last ? r * cdf[s + 1] : R) },
     raw(k, v) { const r = Math.floor(R / 2 ** k), m = 2 ** k - 1; span(v * r, v < m ? (v + 1) * r : R) },
-    bytes() { // the shortest whole number of bytes inside [low, low + R), zeros after it
-      const end = low + BigInt(R)
-      for (let m = total - (total % 8); m >= 0; m -= 8) { const len = Math.ceil(total / 8) * 8, sh = BigInt(m), l = low << BigInt(len - total), e = end << BigInt(len - total), u = 1n << sh, c = (l + u - 1n) / u; if (c * u < e) { const n = (len - m) / 8, b = Buffer.alloc(n), h = c.toString(16).padStart(2 * n, '0'); b.write(h, 'hex'); return b } }
-      throw new Error('no flush')
-    },
+    /** the shortest bit string whose every continuation stays inside [low, low + R) */
+    finish() { const end = low + BigInt(R); for (let m = total; m >= 0; m--) { const u = 1n << BigInt(m), c = (low + u - 1n) / u; if ((c + 1n) * u <= end) return [c, total - m] } throw new Error('no flush') },
   }
 }
-export function writeStream(path, { n, gop, lv, ord, res, tab, dbk, qmap }) {
-  const qm = Buffer.alloc(NSB >> 2); qmap.forEach((v, i) => { qm[i >> 2] |= v << (2 * (i & 3)) })
-  const head = Buffer.alloc(15); head.write('PV01'); head.writeUInt16LE(n, 4); head[6] = gop; head.writeFloatLE(dbk[0], 7); head.writeFloatLE(dbk[1], 11)
-  // tables: a nibble each for the last letter, then the cumulative values
-  const nib = Buffer.alloc(Math.ceil(NCTX / 2)), tb = []; for (let c = 0; c < NCTX; c++) { const { cdf, last } = tab.cdfs[c]; nib[c >> 1] |= last << (c & 1 ? 0 : 4); for (let s = 1; s <= last; s++) tb.push(cdf[s]) }
-  const dir = Buffer.alloc(n * 5), parts = []
-  ord.forEach((o, i) => { const { ev } = res.get(o.f), rc = rangeEncoder(tab.cdfs); for (let j = 0; j < ev.length; j++) if (ev[j] < 0) { rc.raw(-ev[j], ev[j + 1]); j++ } else rc.letter(ev[j] >> 4, ev[j] & 15); const b = rc.bytes(); dir.writeUInt16LE(lv[i], i * 5); dir.writeUIntLE(b.length, i * 5 + 2, 3); parts.push(b) })
-  const all = Buffer.concat([head, nib, qm, Buffer.from(tb), dir, ...parts]); writeFileSync(path, all); console.log(`   file: ${all.length} bytes`)
+
+export function makeWords({ n, ord, res, tab, qmap, starts, steps }) {
+  if (n > 96) throw new Error('at most 96 frames')
+  const w = new Array(C.PAGE_W).fill(0), slot = C.slotsOf(ord), bits = [], slices = []; let items = 0, blocks = 0
+  let most = [0, 0]
+  ord.forEach((o, d) => {
+    const { ev, heads } = res.get(o.f), rows = starts.get(o.f)
+    w[C.FR0 + d] = slot.get(o.f) << 20 | (slot.get(o.r0) ?? 0) << 16 | (slot.get(o.r1) ?? 0) << 12 | steps[d]; w[C.FR1 + d] = items; w[C.FR2 + d] = blocks; w[C.DSP + o.f] = slot.get(o.f)
+    const first = items, firstB = blocks
+    rows.forEach((r, i) => {
+      slices.push([d << 10 | r << 5 | (rows[i + 1] ?? C.H / 32), bits.length, items, blocks]); const rc = rangeEncoder(tab.cdfs)
+      for (let j = heads[i]; j < (heads[i + 1] ?? ev.length); j++) if (ev[j] < 0) { rc.raw(-ev[j], ev[j + 1]); j++ } else { const c = ev[j] >> 4; rc.letter(c, ev[j] & 15); if (c >= C.C_LEV && c < C.C_PART) items++; else if (c >= C.C_CBF && c < C.C_MASK) blocks++ }
+      const [c, len] = rc.finish(); for (let i = len - 1; i >= 0; i--) bits.push(Number(c >> BigInt(i) & 1n))
+    })
+    if (items - first > C.MAXC || blocks - firstB > C.MAXB) throw new Error(`frame ${o.f} has ${items - first} coefficients and ${blocks - firstB} blocks: more than one draw places`)
+    most = [Math.max(most[0], items - first), Math.max(most[1], blocks - firstB)]
+  })
+  if (slices.length > C.SLN) throw new Error(`${slices.length} slices`)
+  slices.forEach((s, i) => s.forEach((v, k) => { w[C.SL + 4 * i + k] = v })); w[C.FR1 + n] = items; w[C.FR2 + n] = blocks
+  if (items + 2 * blocks > 524288) throw new Error('too many items')
+  qmap.forEach((v, i) => { w[C.QM + Math.floor(i / 12)] |= v << (2 * (i % 12)) })
+  const tb = []; for (let c = 0; c <= C.NCTX; c++) { w[C.CT + (c >> 1)] |= tb.length << (c & 1 ? 0 : 12); if (c < C.NCTX) { const { cdf, last } = tab.cdfs[c]; for (let s = 1; s <= last; s++) tb.push(cdf[s]) } }
+  if (tb.length > 4095) throw new Error('tables too long')
+  tb.forEach((v, i) => { w[C.TB + Math.floor(i / 3)] |= v << (8 * (2 - (i % 3))) })
+  const s0 = C.TB + Math.ceil(tb.length / 3), used = s0 + Math.ceil(bits.length / 24) + 2
+  if (used > C.PAGE_W) throw new Error(`${used} words, the page holds ${C.PAGE_W}`)
+  bits.forEach((b, i) => { if (b) w[s0 + Math.floor(i / 24)] |= 1 << (23 - (i % 24)) })
+  w[0] = 0x505256; w[1] = n | slices.length << 12; w[2] = s0
+  console.log(`   page: ${used} of ${C.PAGE_W} words, ${slices.length} slices, ${items} coefficients and ${blocks} blocks (${most} in one picture), ${new Set(slot.values()).size} picture slots`)
+  return w
 }

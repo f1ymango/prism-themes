@@ -16,7 +16,7 @@ export const PB = bucket([1, 3, 6, 15, 40]), RB = bucket([2, 3]), KB = bucket([1
 let nc = 0; const take = n => { const c = nc; nc += n; return c }
 // t: 0 key, 1 inter; p: 0 luma, 1 chroma; z: size 0..3 = 4 8 16 32
 export const C_N = take(2 * 2 * 4), C_RUN = take(2 * 2 * 4 * 18), C_LEV = take(2 * 2 * 4 * 12)
-export const C_PART = take(2 * 2 * 3), C_KIND = take(3 * 3), C_CBF = take(2 * 3 * 3), C_TXS = take(3), C_MASK = take(3), C_MV = take(4), C_IMODE = take(16), C_CMODE = take(3)
+export const C_PART = take(2 * 2 * 3), C_KIND = take(3 * 3), C_CBF = take(2 * 3 * 3), C_MASK = take(3), C_MV = take(4), C_IMODE = take(16), C_CMODE = take(3)
 export const NCTX = nc
 export const TPZ = (t, p, z) => (t * 2 + p) * 4 + z
 
@@ -37,7 +37,8 @@ for (const N of [4, 8, 16, 32]) {
   const b = new Int32Array(N * N)
   for (let x = 0; x < N; x++) for (let u = 0; u < N; u++) b[u * N + x] = Math.round(4096 * Math.sqrt((u ? 2 : 1) / N) * Math.cos(((2 * x + 1) * u * Math.PI) / (2 * N)))
   BAS[N] = b
-  const z = []; for (let s = 0; s < 2 * N - 1; s++) for (let i = 0; i <= s; i++) { const r = s % 2 ? i : s - i, c = s - r; if (r < N && c < N) z.push(r * N + c) }
+  // a 32 x 32 block codes its lowest 16 x 16 frequencies only
+  const z = [], S = Math.min(N, 16); for (let s = 0; s < 2 * S - 1; s++) for (let i = 0; i <= s; i++) { const r = s % 2 ? i : s - i, c = s - r; if (r < S && c < S) z.push(r * N + c) }
   ZZ[N] = Int32Array.from(z)
 }
 const tmp = new Float64Array(1024)
@@ -82,8 +83,8 @@ export function buildRef(rec, o, R) {
   }
   for (let c = 0; c < 2; c++) { const q = R.subarray(QS * 16 + c * CQ, QS * 16 + (c + 1) * CQ), s = o + W * H + c * CW * CH; for (let y = 0; y < CSH; y++) for (let x = 0; x < CSW; x++) q[y * CSW + x] = rec[s + clamp(y - CP, 0, CH - 1) * CW + clamp(x - CP, 0, CW - 1)] }
 }
-/** motion vectors keep a block within 64 of the picture */
-export const mvClamp = (v, at, N, size) => clamp(v, (-64 - at) * 4, (size + 64 - N - at) * 4)
+/** motion vectors keep a block within 64 of the picture, and fit 10 bits */
+export const mvClamp = (v, at, N, size) => clamp(v, Math.max(-511, (-64 - at) * 4), Math.min(511, (size + 64 - N - at) * 4))
 export const lumaAt = (x, y, mx, my) => ((my & 3) * 4 + (mx & 3)) * QS + (y + PAD + (my >> 2)) * SW + x + PAD + (mx >> 2)
 export function mcLuma(R, x, y, N, mx, my, out) { let i = lumaAt(x, y, mx, my), k = 0; for (let j = 0; j < N; j++, i += SW - N) for (let e = 0; e < N; e++) out[k++] = R[i++] }
 export function mcChroma(R, c, x, y, N, mx, my, out) {
@@ -105,22 +106,27 @@ export function predictInter(refs, m, p, x, y, N, out) {
 
 // --- the block map (8 x 8 cells) and motion candidates ---
 export class Map8 {
-  constructor() { const n = MW * MH; this.done = new Uint8Array(n); this.dir = new Uint8Array(n); this.v = new Int16Array(n * 4); this.cbf = new Uint8Array(n); this.lg = new Uint8Array(n); this.tx = new Uint8Array(n); this.mode = new Uint8Array(n); this.merged = new Uint8Array(n) }
-  set(x, y, N, b) { const n = N >> 3; for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const k = ((y >> 3) + j) * MW + (x >> 3) + i; this.done[k] = 1; this.dir[k] = b.dir; this.v.set(b.v, k * 4); this.cbf[k] = b.cbf; this.lg[k] = LG[N]; this.tx[k] = b.txs ? LG[N] - 1 : LG[N]; this.mode[k] = b.mode ?? 0; this.merged[k] = b.kind < 3 ? 1 : 0 } }
+  constructor() { const n = MW * MH; this.done = new Uint8Array(n); this.dir = new Uint8Array(n); this.v = new Int16Array(n * 4); this.cbf = new Uint8Array(n); this.tx = new Uint8Array(n); }
+  set(x, y, N, b) { const n = N >> 3; for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const k = ((y >> 3) + j) * MW + (x >> 3) + i; this.done[k] = 1; this.dir[k] = b.dir; this.v.set(b.v, k * 4); this.cbf[k] = b.cbf; this.tx[k] = b.mask ? LG[N] - 1 : LG[N] } }
   undo(x, y, N) { const n = N >> 3; for (let j = 0; j < n; j++) this.done.fill(0, ((y >> 3) + j) * MW + (x >> 3), ((y >> 3) + j) * MW + (x >> 3) + n) }
   at(x, y) { if (x < 0 || y < 0 || x >= W || y >= H) return -1; const k = (y >> 3) * MW + (x >> 3); return this.done[k] ? k : -1 }
 }
-const same = (a, b) => a.dir === b.dir && a.v[0] === b.v[0] && a.v[1] === b.v[1] && a.v[2] === b.v[2] && a.v[3] === b.v[3]
-/** three merge candidates, and the vector predictors (mx0 my0 mx1 my1) for new motion */
-export function candidates(M, x, y, N) {
-  const ks = [M.at(x - 1, y + N - 1), M.at(x + N - 1, y - 1), M.at(x + N, y - 1), M.at(x - 1, y - 1)], out = [], pv = [0, 0, 0, 0], has = [0, 0]
-  const add = (dir, a, b, c, d) => { const q = { dir, v: [dir & 1 ? mvClamp(a, x, N, W) : 0, dir & 1 ? mvClamp(b, y, N, H) : 0, dir & 2 ? mvClamp(c, x, N, W) : 0, dir & 2 ? mvClamp(d, y, N, H) : 0] }; if (out.length < 3 && !out.some(o => same(o, q))) out.push(q) }
-  for (const k of ks) if (k >= 0 && M.dir[k]) { const d = M.dir[k], v = M.v, i = k * 4; add(d, v[i], v[i + 1], v[i + 2], v[i + 3]); for (let r = 0; r < 2; r++) if (!has[r] && d >> r & 1) { has[r] = 1; pv[2 * r] = v[i + 2 * r]; pv[2 * r + 1] = v[i + 2 * r + 1] } }
-  if (has[0] && has[1]) add(3, ...pv)
-  add(3, 0, 0, 0, 0); add(1, 0, 0, 0, 0); add(2, 0, 0, 0, 0); add(1, 4, 0, 0, 0)
-  return { merge: out, pv }
+// --- what a slice remembers: its four latest motions, newest first, and its last two blocks. Nothing from neighbours above, so slices decode alone ---
+export const newHist = () => ({ list: [[3, 0, 0, 0, 0], [1, 0, 0, 0, 0], [2, 0, 0, 0, 0], [1, 4, 0, 0, 0]], b1: null, b2: null })
+const same = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3] && a[4] === b[4]
+/** the state after block b: { dir, v, cbf, lg, kind, mode } */
+export function push(h, b) {
+  let list = h.list
+  if (b.dir) { const m = [b.dir, ...b.v], i = list.findIndex(q => same(q, m)); list = [m, ...list.filter((_, k) => k !== (i < 0 ? 3 : i))] }
+  return { list, b1: { cbf: b.cbf & 1, lg: LG[b.N], merged: b.kind < 4 ? 1 : 0, g: mGroup(b.mode ?? 0) }, b2: h.b1 }
 }
-export const nbr = (M, x, y, f) => { const a = M.at(x - 1, y), b = M.at(x, y - 1); return (a >= 0 && f(a) ? 1 : 0) + (b >= 0 && f(b) ? 1 : 0) }
+export const cnt = (h, f) => (h.b1 && f(h.b1) ? 1 : 0) + (h.b2 && f(h.b2) ? 1 : 0)
+/** the merge motions at a block (clamped to it; two may coincide) and the predictors for new vectors */
+export function candidates(h, x, y, N) {
+  const pv = [0, 0, 0, 0]
+  for (let r = 0; r < 2; r++) { const m = h.list.find(q => q[0] >> r & 1); if (m) { pv[2 * r] = m[1 + 2 * r]; pv[2 * r + 1] = m[2 + 2 * r] } }
+  return { pv, merge: h.list.map(([dir, a, b, c, d]) => ({ dir, v: [dir & 1 ? mvClamp(a, x, N, W) : 0, dir & 1 ? mvClamp(b, y, N, H) : 0, dir & 2 ? mvClamp(c, x, N, W) : 0, dir & 2 ? mvClamp(d, y, N, H) : 0] })) }
+}
 
 // --- intra prediction (the key frame), KA2's modes at any size; tiles of 320 x 64 that prediction never crosses ---
 export const TW = 320, TH = 64
@@ -128,14 +134,17 @@ const T64 = Array.from({ length: 24 }, (_, n) => Math.round(64 * Math.tan((3.75 
 const cot64 = n => (n === 48 ? -1e9 : n < 24 ? T64[24 - n] : n === 24 ? 0 : n < 48 ? -T64[n - 24] : T64[72 - n]), tan64 = n => (n === 24 ? 1e9 : n < 24 ? T64[n] : n < 48 ? -T64[48 - n] : n === 48 ? 0 : T64[n - 48])
 const ANG = [45, 56.25, 67.5, 78.75, 101.25, 112.5, 135, 146.25, 157.5, 168.75, 202.5] // modes 5..15
 const T = new Int32Array(65), L = new Int32Array(33)
-/** sc: 1 luma, 2 chroma; usable(px, py) says whether that luma position is decoded */
-export function predictIntra(rec, o, w, sc, x, y, N, mode, M, out) {
-  const tw = TW / sc, th = TH / sc, hasT = y % th > 0, hasL = x % tw > 0, hasTR = hasT && x % tw + N < tw && M.at((x + N) * sc, y * sc - 1) >= 0, a = o + y * w + x
+const zAt = (x, y) => (x >> 3 & 1) | (y >> 3 & 1) << 1 | (x >> 4 & 1) << 2 | (y >> 4 & 1) << 3
+/** is the block above and to the right decoded before this one (luma places)? */
+const trDone = (x, y, N) => y % 32 === 0 || ((x + N) % 32 !== 0 && zAt(x + N, y - 1) < zAt(x, y))
+/** sc: 1 luma, 2 chroma */
+export function predictIntra(rec, o, w, sc, x, y, N, mode, out) {
+  const tw = TW / sc, th = TH / sc, hasT = y % th > 0, hasL = x % tw > 0, hasTR = hasT && x % tw + N < tw && trDone(x * sc, y * sc, N * sc), a = o + y * w + x
   const t0 = hasT ? 0 : hasL ? rec[a - 1] : 128
   for (let i = 0; i < 2 * N; i++) T[i] = hasT ? rec[a - w + (hasTR ? i : Math.min(i, N - 1))] : t0
   for (let i = 0; i < N; i++) L[i] = hasL ? rec[a + i * w - 1] : hasT ? T[0] : 128
   const c = hasT && hasL ? rec[a - w - 1] : hasT ? T[0] : hasL ? L[0] : 128
-  if (mode === 0) { let s = N; for (let i = 0; i < N; i++) s += T[i] + L[i]; out.fill(Math.floor(s / (2 * N)), 0, N * N); return }
+  if (mode === 0) { let s = 8; for (let i = 0; i < 8; i++) { const k = Math.floor((i * N) / 8); s += T[k] + L[k] } out.fill(s >> 4, 0, N * N); return } // eight places a side, at any size
   if (mode > 4) {
     const n = Math.round(ANG[mode - 5] / 3.75), co = cot64(n), ta = tan64(n)
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
@@ -156,14 +165,14 @@ export function predictIntra(rec, o, w, sc, x, y, N, mode, M, out) {
 export const mGroup = m => (m === 0 || m === 3 ? 0 : m === 4 ? 1 : m === 1 || (m >= 5 && m <= 10) ? 2 : 3)
 export const C_CHROMA = [-1, 0, 4, 1, 2] // chroma mode letter -> mode (-1: luma's)
 
-// --- deblock: per pixel decisions on an 8 x 8 grid, vertical edges then horizontal; step in 1/16ths ---
-export function deblock(rec, o, M, frameStep16, key, K, qmap) {
+// --- deblock: per pixel decisions on an 8 x 8 grid, vertical edges then horizontal; integers only ---
+export function deblock(rec, o, M, frameStep16, key, qmap) {
   const strength = (k, q) => {
-    if (key) return 2
-    if (!M.dir[k] || !M.dir[q]) return 2
-    if ((M.cbf[k] | M.cbf[q]) & 1) return 1.5
-    if (M.dir[k] !== M.dir[q]) return 1
-    for (let i = 0; i < 4; i++) if (Math.abs(M.v[k * 4 + i] - M.v[q * 4 + i]) >= 4) return 1
+    if (key) return 4
+    if (!M.dir[k] || !M.dir[q]) return 4
+    if ((M.cbf[k] | M.cbf[q]) & 1) return 3
+    if (M.dir[k] !== M.dir[q]) return 2
+    for (let i = 0; i < 4; i++) if (Math.abs(M.v[k * 4 + i] - M.v[q * 4 + i]) >= 4) return 2
     return 0
   }
   const run = (a, d, tc, bt, chroma) => { // a: first pixel after the edge, d: step across it
@@ -186,9 +195,29 @@ export function deblock(rec, o, M, frameStep16, key, K, qmap) {
     const k = by * MW + bx, q = vert ? k - 1 : k - MW, n = 1 << (M.tx[k] - 1), n2 = 1 << (M.tx[q] - 1), at = vert ? bx : by
     if (at % n && at % n2) continue // inside one transform on both sides
     const s = strength(k, q); if (!s) continue
-    const st = stepAt(frameStep16, qmap, sbAt(bx * 8, by * 8)) / 16
-    const tc = Math.max(1, Math.round(st * s * K[0])), bt = st * s * K[1]
+    const st = stepAt(frameStep16, qmap, sbAt(bx * 8, by * 8)) * s
+    const tc = Math.max(1, (st * 31 + 4096) >> 13), bt = (st * 307) >> 13
     const a = o + by * 8 * W + bx * 8; for (let i = 0; i < 8; i++) vert ? run(a + i * W, 1, tc, bt, false) : run(a + i, W, tc, bt, false)
     if (at % 2 === 0) for (let c = 0; c < 2; c++) { const e = o + W * H + c * CW * CH + by * 4 * CW + bx * 4; for (let i = 0; i < 4; i++) vert ? run(e + i * CW, 1, tc, bt, true) : run(e + i, CW, tc, bt, true) }
   }
+}
+
+// --- the words (24 bits each) a page carries; fixed places, for up to 96 frames and 224 slices ---
+export const PAGE_W = 128 * 295
+export const FR0 = 16, FR1 = 112, FR2 = 209, DSP = 306, SL = 402, SLN = 224, QM = SL + 4 * SLN, CT = QM + 45, TB = CT + ((NCTX + 2) >> 1)
+/** the most coefficients and blocks of one picture (the player's points a draw) */
+export const MAXC = 40000, MAXB = 5400
+export const SLOTS = 12, LEAD = 5
+/** which of the 12 picture slots each frame lives in. Slot 0 is the key frame's for good. Frame number d of the coding order is
+ * decoded at tick d - LEAD of the loop (before it for the first few), shown at its own tick, and kept while others need it. */
+export function slotsOf(ord) {
+  const n = ord.length, d = new Map(ord.map((o, i) => [o.f, i])), slot = new Map([[0, 0]]), busy = Array.from({ length: SLOTS }, () => new Uint8Array(n))
+  ord.forEach((o, i) => {
+    if (!i) return
+    const from = i - LEAD; if (from > o.f) throw new Error(`frame ${o.f} is decoded too late`)
+    let to = o.f; ord.forEach((u, j) => { if (j && (u.r0 === o.f || u.r1 === o.f)) to = Math.max(to, j - LEAD) })
+    const ts = Array.from({ length: to - from + 1 }, (_, k) => (from + k + n) % n)
+    for (let s = 1; ; s++) { if (s === SLOTS) throw new Error('more than 12 pictures at once'); if (ts.every(t => !busy[s][t])) { ts.forEach(t => { busy[s][t] = 1 }); slot.set(o.f, s); break } }
+  })
+  return slot
 }

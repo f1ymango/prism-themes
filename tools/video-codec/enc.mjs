@@ -2,13 +2,15 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import * as C from './common.mjs'
+import { makeWords } from './stream.mjs'
+import { pageSvg } from './page.mjs'
 const { W, H, CW, CH, FS, SW, QS, MW, BASE, EXT, CLS, PB, RB, KB, LG, BAS, ZZ, TPZ, clamp } = C
 const E = isMainThread ? process.env : workerData.env, P = isMainThread ? null : workerData
-const LAMK = +(E.LAM ?? 0.13), DZ = +(E.DZ ?? 0.38), CWT = +(E.CWT ?? 1), DBK = (E.DBK ?? '0.12,1.2').split(',').map(Number)
+const LAMK = +(E.LAM ?? 0.13), DZ = +(E.DZ ?? 0.38), CWT = +(E.CWT ?? 1)
 
 // ================================================= one frame ==========================================================
 const COST = new Float32Array(C.NCTX * 16)
-let S, R, off, refs, step, step16, lam, lamS, M, key, ev, T
+let HS, S, R, off, refs, step, step16, lam, lamS, M, key, ev, T
 const letter = (c, s) => ev.push(c * 16 + s), raw = (k, v) => { if (k) ev.push(-k, v) }
 const cost = (c, s) => COST[c * 16 + s]
 const fw = new Float32Array(1024), co = new Float32Array(1024), res = new Float32Array(1024), cq = new Int32Array(1024)
@@ -19,11 +21,12 @@ function forward(r, N, out) {
   for (let v = 0; v < N; v++) { const k = v * N, sg = v & 1 ? -1 : 1; for (let u = 0; u < N; u++) { let a = 0; for (let y = 0; y < h; y++) a += (fw[y * N + u] + sg * fw[(N - 1 - y) * N + u]) * B[k + y]; out[k + u] = a } }
 }
 const runCtx = (tp, last, rem) => C.C_RUN + tp * 18 + PB[last + 1] * 3 + RB[rem]
-const levCtx = (tp, last, k, pl) => C.C_LEV + tp * 12 + KB[last + BASE[CLS[k - last - 1]] + 1] * 3 + (pl > 1 ? 2 : pl)
+const levCtx = (tp, last, k, pl) => C.C_LEV + tp * 12 + KB[k] * 3 + (pl > 1 ? 2 : pl)
 /** quantise co -> lv (zigzag); returns { n, bits, d } (d: squared error, orthonormal so equal to the pixels') */
 const pos = new Int32Array(1024)
 function quant(N, tp, st, lv, lm) {
-  const z = ZZ[N], NN = N * N; let n = 0, d = 0, e0 = 0
+  const z = ZZ[N], NN = z.length; let n = 0, d = 0, e0 = 0
+  if (NN < N * N) for (let i = 0; i < N * N; i++) if (i % N > 15 || i >= 16 * N) e0 += co[i] * co[i]
   for (let k = 0; k < NN; k++) { const c = co[z[k]], a = Math.abs(c), l = Math.floor(a / st + DZ + 0.12); e0 += c * c; if (l) { lv[k] = c < 0 ? -l : l; pos[n++] = k } else lv[k] = 0 }
   if (!n) return { n: 0, bits: 0, d: e0, e0 }
   // from the last entry back: keep, lower by one, or drop, by the change in error and in local bits
@@ -50,28 +53,28 @@ function quant(N, tp, st, lv, lm) {
   return { n, bits, d, e0 }
 }
 function putCoefs(N, tp, lv) {
-  const nz = []; for (let k = 0; k < N * N; k++) if (lv[k]) nz.push(k)
+  const nz = []; for (let k = 0; k < ZZ[N].length; k++) if (lv[k]) nz.push(k)
   const n = nz.length, c = CLS[n - 1]; letter(C.C_N + tp, c); raw(EXT[c], n - 1 - BASE[c])
   let last = -1, pl = 0
-  nz.forEach((k, j) => { const r = k - last - 1, rc = CLS[r], a = Math.abs(lv[k]), lc = CLS[a - 1]; letter(runCtx(tp, last, n - j), rc); letter(levCtx(tp, last, k, pl), lc); raw(EXT[rc], r - BASE[rc]); raw(EXT[lc], a - 1 - BASE[lc]); raw(1, lv[k] < 0 ? 1 : 0); last = k; pl = a })
+  nz.forEach((k, j) => { const r = k - last - 1, rc = CLS[r], a = Math.abs(lv[k]), lc = CLS[a - 1]; letter(runCtx(tp, last, n - j), rc); raw(EXT[rc], r - BASE[rc]); letter(levCtx(tp, last, k, pl), lc); raw(EXT[lc] + 1, (a - 1 - BASE[lc]) * 2 + (lv[k] < 0 ? 1 : 0)); last = k; pl = a })
 }
-function addCoefs(N, lv, o, s) { const z = ZZ[N]; for (let k = 0; k < N * N; k++) cq[z[k]] = lv[k] * step16; C.inverse(cq, N, R, o, s) }
+function addCoefs(N, lv, o, s) { const z = ZZ[N]; cq.fill(0, 0, N * N); for (let k = 0; k < z.length; k++) cq[z[k]] = lv[k] * step16; C.inverse(cq, N, R, o, s) }
 const PL = [[0, W, 1], [W * H, CW, 2], [W * H + CW * CH, CW, 2]]
 const srcAt = (p, x, y) => off + PL[p][0] + y * PL[p][1] + x
 function diff(p, x, y, N, pr, po = 0, ps = N) { const s = PL[p][1]; let i = srcAt(p, x, y), e = 0; for (let j = 0; j < N; j++, i += s) for (let k = 0; k < N; k++) { const d = S[i + k] - pr[po + j * ps + k]; res[j * N + k] = d; e += d * d } return e }
 /** residual of a block against pr[3]: chooses cbf (and a transform split); -> { J, bits, cbf, txs, mask, lv } */
 const LVP = Array.from({ length: 7 }, () => new Int32Array(1024))
 function residual(x, y, N, pr, trySplit) {
-  const t = key ? 0 : 1, out = { cbf: 0, txs: 0, mask: 0, lv: [null, null, null], d: 0, bits: 0 }, nb = C.nbr(M, x, y, k => M.cbf[k] & 1), z = LG[N]
+  const t = key ? 0 : 1, out = { cbf: 0, mask: 0, lv: [null, null, null], d: 0, bits: 0 }, nb = C.cnt(HS, b => b.cbf), z = LG[N]
   diff(0, x, y, N, pr[0]); forward(res, N, co)
   let q = quant(N, TPZ(t, 0, z), step, LVP[0], lam); const e0 = q.e0
   if (q.n) { out.cbf = 1; out.lv[0] = LVP[0].slice(0, N * N) }
-  let D = q.d, B = q.bits + (q.n && N > 8 ? cost(C.C_TXS + z, 0) : 0)
+  let D = q.d, B = q.bits + (q.n && N > 8 ? cost(C.C_MASK + z, 0) : 0)
   if (trySplit && N > 8 && e0 > 1.5 * lam * 8) {
-    const h = N >> 1; let d = 0, b = cost(C.C_TXS + z, 1), mask = 0; const ls = []
+    const h = N >> 1; let d = 0, b = 0, mask = 0; const ls = []
     for (let i = 0; i < 4; i++) { const xx = (i & 1) * h, yy = (i >> 1) * h; diff(0, x + xx, y + yy, h, pr[0], yy * N + xx, N); forward(res, h, co); const r = quant(h, TPZ(t, 0, z - 1), step, LVP[3 + i], lam); d += r.d; b += r.bits; if (r.n) { mask |= 1 << i; ls[i] = LVP[3 + i].slice(0, h * h) } }
     b += cost(C.C_MASK + z, mask)
-    if (mask && d + lam * b < D + lam * B) { D = d; B = b; out.cbf = 1; out.txs = 1; out.mask = mask; out.lv[0] = ls }
+    if (mask && d + lam * b < D + lam * B) { D = d; B = b; out.cbf = 1; out.mask = mask; out.lv[0] = ls }
   }
   for (let p = 1; p < 3; p++) { diff(p, x >> 1, y >> 1, N >> 1, pr[p]); forward(res, N >> 1, co); const r = quant(N >> 1, TPZ(t, 1, z - 1), step, LVP[p], lam / CWT); D += CWT * r.d; B += r.bits; if (r.n) { out.cbf |= 1 << p; out.lv[p] = LVP[p].slice(0, (N * N) >> 2) } }
   out.bits = B + cost(C.C_CBF + (t * 3 + z - 1) * 3 + nb, out.cbf); out.d = D; out.nb = nb; out.J = D + lam * out.bits
@@ -80,13 +83,13 @@ function residual(x, y, N, pr, trySplit) {
 function putResidual(x, y, N, b) {
   const t = key ? 0 : 1, z = LG[N]
   letter(C.C_CBF + (t * 3 + z - 1) * 3 + b.r.nb, b.r.cbf)
-  if (b.r.cbf & 1) { if (N > 8) letter(C.C_TXS + z, b.r.txs); if (b.r.txs) { letter(C.C_MASK + z, b.r.mask); for (let i = 0; i < 4; i++) if (b.r.mask >> i & 1) putCoefs(N >> 1, TPZ(t, 0, z - 1), b.r.lv[0][i]) } else putCoefs(N, TPZ(t, 0, z), b.r.lv[0]) }
+  if (b.r.cbf & 1) { if (N > 8) letter(C.C_MASK + z, b.r.mask); if (b.r.mask) { for (let i = 0; i < 4; i++) if (b.r.mask >> i & 1) putCoefs(N >> 1, TPZ(t, 0, z - 1), b.r.lv[0][i]) } else putCoefs(N, TPZ(t, 0, z), b.r.lv[0]) }
   for (let p = 1; p < 3; p++) if (b.r.cbf >> p & 1) putCoefs(N >> 1, TPZ(t, 1, z - 1), b.r.lv[p])
 }
 function rebuild(x, y, N, pr, r) {
   for (let p = 0; p < 3; p++) { const n = p ? N >> 1 : N, s = PL[p][1], o = srcAt(p, p ? x >> 1 : x, p ? y >> 1 : y); for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) R[o + j * s + i] = pr[p][j * n + i] }
   const o = srcAt(0, x, y), h = N >> 1
-  if (r.cbf & 1) { if (r.txs) { for (let i = 0; i < 4; i++) if (r.mask >> i & 1) addCoefs(h, r.lv[0][i], o + (i >> 1) * h * W + (i & 1) * h, W) } else addCoefs(N, r.lv[0], o, W) }
+  if (r.cbf & 1) { if (r.mask) { for (let i = 0; i < 4; i++) if (r.mask >> i & 1) addCoefs(h, r.lv[0][i], o + (i >> 1) * h * W + (i & 1) * h, W) } else addCoefs(N, r.lv[0], o, W) }
   for (let p = 1; p < 3; p++) if (r.cbf >> p & 1) addCoefs(h, r.lv[p], srcAt(p, x >> 1, y >> 1), CW)
 }
 // --- motion search ---
@@ -112,18 +115,18 @@ function search(r, x, y, N, pv, starts) {
   for (let s = N > 8 ? 32 : 16; s >= 1; s >>= 1) for (let it = 0; it < 12; it++) { const cx = bx, cy = by; let ok = false; for (const [a, b] of s > 4 || s < 4 ? [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]] : [[1, 0], [-1, 0], [0, 1], [0, -1]]) ok = tryAt(cx + a * s, cy + b * s) || ok; if (!ok) break }
   return { mx: bx, my: by, s: best }
 }
-const kindCtx = (x, y, N) => C.C_KIND + (LG[N] - 1) * 3 + C.nbr(M, x, y, k => M.merged[k])
+const kindCtx = N => C.C_KIND + (LG[N] - 1) * 3 + C.cnt(HS, b => b.merged)
 const PR = Array.from({ length: 10 }, () => [new Uint8Array(1024), new Uint8Array(256), new Uint8Array(256)])
 function bestInter(x, y, N, starts) {
-  const { merge, pv } = C.candidates(M, x, y, N), kc = kindCtx(x, y, N), list = merge.map((m, kind) => ({ kind, dir: m.dir, v: m.v, bits: cost(kc, kind) }))
+  const { merge, pv } = C.candidates(HS, x, y, N), kc = kindCtx(N), list = merge.map((m, kind) => ({ kind, dir: m.dir, v: m.v, bits: cost(kc, kind) }))
   const mv = [0, 1].map(r => search(r, x, y, N, pv, [...starts[r], ...merge.filter(m => m.dir >> r & 1).map(m => [m.v[2 * r], m.v[2 * r + 1]])])), [a, b] = mv
-  list.push({ kind: 3, dir: 1, v: [a.mx, a.my, 0, 0], bits: cost(kc, 3) + mvBits(0, a.mx, a.my, pv) }, { kind: 4, dir: 2, v: [0, 0, b.mx, b.my], bits: cost(kc, 4) + mvBits(1, b.mx, b.my, pv) })
-  list.push({ kind: 5, dir: 3, v: [a.mx, a.my, b.mx, b.my], bits: cost(kc, 5) + mvBits(0, a.mx, a.my, pv) + mvBits(1, b.mx, b.my, pv) })
-  const tb = E.BIREF === '0' ? null : refineBi(x, y, N, pv, a, b); if (tb) list.push({ kind: 5, dir: 3, v: tb, bits: cost(kc, 5) + mvBits(0, tb[0], tb[1], pv) + mvBits(1, tb[2], tb[3], pv) })
-  list.push({ kind: 6, dir: 0, v: [0, 0, 0, 0], bits: cost(kc, 6) })
+  list.push({ kind: 4, dir: 1, v: [a.mx, a.my, 0, 0], bits: cost(kc, 4) + mvBits(0, a.mx, a.my, pv) }, { kind: 5, dir: 2, v: [0, 0, b.mx, b.my], bits: cost(kc, 5) + mvBits(1, b.mx, b.my, pv) })
+  list.push({ kind: 6, dir: 3, v: [a.mx, a.my, b.mx, b.my], bits: cost(kc, 6) + mvBits(0, a.mx, a.my, pv) + mvBits(1, b.mx, b.my, pv) })
+  const tb = E.BIREF === '0' ? null : refineBi(x, y, N, pv, a, b); if (tb) list.push({ kind: 6, dir: 3, v: tb, bits: cost(kc, 6) + mvBits(0, tb[0], tb[1], pv) + mvBits(1, tb[2], tb[3], pv) })
+  list.push({ kind: 7, dir: 0, v: [0, 0, 0, 0], bits: cost(kc, 7) })
   list.forEach((m, i) => { m.pr = PR[i]; C.predictInter(refs, m, 0, x, y, N, m.pr[0]); m.e = diff(0, x, y, N, m.pr[0]) + lam * m.bits })
   const pick = [...list].sort((p, q) => p.e - q.e).slice(0, N === 8 ? 2 : 3); let best
-  for (const m of pick) { for (let p = 1; p < 3; p++) C.predictInter(refs, m, p, x >> 1, y >> 1, N >> 1, m.pr[p]); const r = residual(x, y, N, m.pr, true), J = r.J + lam * m.bits; if (!best || J < best.J) best = { kind: m.kind, dir: m.dir, v: m.v, pv, r, J, cbf: r.cbf, txs: r.txs, kc, x, y, N } }
+  for (const m of pick) { for (let p = 1; p < 3; p++) C.predictInter(refs, m, p, x >> 1, y >> 1, N >> 1, m.pr[p]); const r = residual(x, y, N, m.pr, true), J = r.J + lam * m.bits; if (!best || J < best.J) best = { kind: m.kind, dir: m.dir, v: m.v, pv, r, J, cbf: r.cbf, mask: r.mask, kc, x, y, N } }
   best.start = [[a.mx, a.my], [b.mx, b.my]]
   return best
 }
@@ -138,40 +141,41 @@ function refineBi(x, y, N, pv, a, b) { // alternately move each side against the
   }
   return moved ? v : null
 }
-const partCtx = (x, y, N) => C.C_PART + ((key ? 0 : 2) + LG[N] - 2) * 3 + C.nbr(M, x, y, k => M.lg[k] < LG[N])
+const partCtx = N => C.C_PART + ((key ? 0 : 2) + LG[N] - 2) * 3 + C.cnt(HS, b => b.lg < LG[N])
+const take = (x, y, N, b, h) => { M.set(x, y, N, b); HS = C.push(h, b); return b }
 function treeInter(x, y, N, starts) {
-  const pc = N > 8 ? partCtx(x, y, N) : 0, b = bestInter(x, y, N, starts); if (N === 8) { M.set(x, y, N, b); return b }
+  const h0 = HS, pc = N > 8 ? partCtx(N) : 0, b = bestInter(x, y, N, starts); if (N === 8) return take(x, y, N, b, h0)
   b.J += lam * cost(pc, 0); b.pc = pc
-  if (!b.r.cbf && b.r.d < N * N * step * step * 0.02) { M.set(x, y, N, b); return b }
+  if (!b.r.cbf && b.r.d < N * N * step * step * 0.02) return take(x, y, N, b, h0)
   const h = N >> 1, st = [0, 1].map(r => [...starts[r].slice(0, 2), b.start[r]]), sub = []; let J = lam * cost(pc, 1)
   for (let i = 0; i < 4 && J < b.J; i++) { const s = treeInter(x + (i & 1) * h, y + (i >> 1) * h, h, st); sub.push(s); J += s.J }
   if (sub.length === 4 && J < b.J) return { sub, J, pc, N }
-  M.undo(x, y, N); M.set(x, y, N, b); return b
+  return take(x, y, N, b, h0)
 }
 function putInter(b) {
   if (b.N > 8) letter(b.pc, b.sub ? 1 : 0)
   if (b.sub) { b.sub.forEach(putInter); return }
   letter(b.kc, b.kind)
-  const mvd = (d, c) => { const a = Math.abs(d), k = CLS[a]; letter(C.C_MV + c, k); raw(EXT[k], a - BASE[k]); if (a) raw(1, d < 0 ? 1 : 0) }
-  for (let r = 0; r < 2; r++) if (b.kind === 3 + r || b.kind === 5) { mvd(b.v[2 * r] - b.pv[2 * r], 0); mvd(b.v[2 * r + 1] - b.pv[2 * r + 1], 1) }
+  const mvd = (d, c) => { const a = Math.abs(d), k = CLS[a]; letter(C.C_MV + c, k); if (a) raw(EXT[k] + 1, (a - BASE[k]) * 2 + (d < 0 ? 1 : 0)) }
+  for (let r = 0; r < 2; r++) if (b.kind === 4 + r || b.kind === 6) { mvd(b.v[2 * r] - b.pv[2 * r], 0); mvd(b.v[2 * r + 1] - b.pv[2 * r + 1], 1) }
   putResidual(b.x, b.y, b.N, b)
   const pr = PR[0]; for (let p = 0; p < 3; p++) C.predictInter(refs, b, p, p ? b.x >> 1 : b.x, p ? b.y >> 1 : b.y, p ? b.N >> 1 : b.N, pr[p]); rebuild(b.x, b.y, b.N, pr, b.r)
-  if (b.r.cbf) T.res += b.N * b.N; if (b.N === 32) T.n32++; if (!b.r.cbf && b.kind < 3) T.skip += b.N * b.N
+  if (b.r.cbf) T.res += b.N * b.N; if (b.N === 32) T.n32++; if (!b.r.cbf && b.kind < 4) T.skip += b.N * b.N
 }
 // --- the key frame ---
 function bestIntra(x, y, N) {
-  const l = M.at(x - 1, y), t = M.at(x, y - 1), mc = C.C_IMODE + (l < 0 ? 0 : C.mGroup(M.mode[l])) * 4 + (t < 0 ? 0 : C.mGroup(M.mode[t])), z = LG[N]
-  const all = []; for (let m = 0; m < 16; m++) { const pr = new Uint8Array(N * N); C.predictIntra(R, off, W, 1, x, y, N, m, M, pr); diff(0, x, y, N, pr); forward(res, N, co); const q = quant(N, TPZ(0, 0, z), step, LVP[0], lam); all.push({ m, pr, J: q.d + lam * (q.bits + cost(mc, m)) }) }
+  const mc = C.C_IMODE + (HS.b1?.g ?? 0) * 4 + (HS.b2?.g ?? 0), z = LG[N]
+  const all = []; for (let m = 0; m < 16; m++) { const pr = new Uint8Array(N * N); C.predictIntra(R, off, W, 1, x, y, N, m, pr); diff(0, x, y, N, pr); forward(res, N, co); const q = quant(N, TPZ(0, 0, z), step, LVP[0], lam); all.push({ m, pr, J: q.d + lam * (q.bits + cost(mc, m)) }) }
   all.sort((a, b) => a.J - b.J); let best
-  const cs = [0, 1, 2, 3, 4].map(c => { const f = m => [1, 2].map(p => { const o = new Uint8Array(N * N >> 2); C.predictIntra(R, off + PL[p][0], CW, 2, x >> 1, y >> 1, N >> 1, m, M, o); return o }); return c ? { c, pr: f(C.C_CHROMA[c]) } : { c, f } })
-  for (const a of all.slice(0, 2)) for (const k of cs) { const pr = [a.pr, ...(k.f ? k.f(a.m) : k.pr)], r = residual(x, y, N, pr, true), bits = cost(mc, a.m) + cost(C.C_CMODE + z - 1, k.c), J = r.J + lam * bits; if (!best || J < best.J) best = { mode: a.m, cm: k.c, mc, pr, r, J, dir: 0, v: [0, 0, 0, 0], cbf: r.cbf, txs: r.txs, x, y, N, kind: 9 } }
+  const cs = [0, 1, 2, 3, 4].map(c => { const f = m => [1, 2].map(p => { const o = new Uint8Array(N * N >> 2); C.predictIntra(R, off + PL[p][0], CW, 2, x >> 1, y >> 1, N >> 1, m, o); return o }); return c ? { c, pr: f(C.C_CHROMA[c]) } : { c, f } })
+  for (const a of all.slice(0, 2)) for (const k of cs) { const pr = [a.pr, ...(k.f ? k.f(a.m) : k.pr)], r = residual(x, y, N, pr, true), bits = cost(mc, a.m) + cost(C.C_CMODE + z - 1, k.c), J = r.J + lam * bits; if (!best || J < best.J) best = { mode: a.m, cm: k.c, mc, pr, r, J, dir: 0, v: [0, 0, 0, 0], cbf: r.cbf, mask: r.mask, x, y, N, kind: 9 } }
   return best
 }
 const grab = (x, y, N) => PL.map(([o, s], p) => { const n = p ? N >> 1 : N, a = new Uint8Array(n * n), i = srcAt(p, p ? x >> 1 : x, p ? y >> 1 : y); for (let j = 0; j < n; j++) a.set(R.subarray(i + j * s, i + j * s + n), j * n); return a })
 function treeIntra(x, y, N) {
-  const pc = N > 8 ? partCtx(x, y, N) : 0, b = bestIntra(x, y, N); if (N > 8) { b.pc = pc; b.J += lam * cost(pc, 0) }
-  if (N > 8) { const h = N >> 1, sub = []; let J = lam * cost(pc, 1); for (let i = 0; i < 4 && J < b.J; i++) { const s = treeIntra(x + (i & 1) * h, y + (i >> 1) * h, h); sub.push(s); J += s.J } if (sub.length === 4 && J < b.J) return { sub, J, pc, N }; M.undo(x, y, N) }
-  rebuild(x, y, N, b.pr, b.r); M.set(x, y, N, b); return b
+  const h0 = HS, pc = N > 8 ? partCtx(N) : 0, b = bestIntra(x, y, N); if (N > 8) { b.pc = pc; b.J += lam * cost(pc, 0) }
+  if (N > 8) { const h = N >> 1, sub = []; let J = lam * cost(pc, 1); for (let i = 0; i < 4 && J < b.J; i++) { const s = treeIntra(x + (i & 1) * h, y + (i >> 1) * h, h); sub.push(s); J += s.J } if (sub.length === 4 && J < b.J) return { sub, J, pc, N } }
+  rebuild(x, y, N, b.pr, b.r); return take(x, y, N, b, h0)
 }
 function putIntra(b) { if (b.N > 8) letter(b.pc, b.sub ? 1 : 0); if (b.sub) { b.sub.forEach(putIntra); return } letter(b.mc, b.mode); letter(C.C_CMODE + LG[b.N] - 1, b.cm); putResidual(b.x, b.y, b.N, b) }
 
@@ -179,20 +183,20 @@ if (!isMainThread) {
   S = new Uint8Array(P.src); R = new Uint8Array(P.rec); const RF = new Uint8Array(P.ref)
   const small = (A, o) => { const w = W / 4, h = H / 4, a = new Uint8Array(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let s = 8; for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) s += A[o + (y * 4 + j) * W + x * 4 + i]; a[y * w + x] = s >> 4 } return a }
   parentPort.on('message', m => {
-    COST.set(m.cost); off = m.f * FS; key = m.r0 < 0; const sb = (x, y) => { step16 = C.stepAt(m.step16, m.qmap, C.sbAt(x, y)); step = step16 / 16; lam = LAMK * step * step; lamS = Math.sqrt(lam) * 0.9 }; M = new C.Map8(); ev = []; T = { res: 0, n32: 0, skip: 0 }
-    if (key) for (let y = 0; y < H; y += 32) for (let x = 0; x < W; x += 32) { sb(x, y); putIntra(treeIntra(x, y, 32)) }
+    COST.set(m.cost); off = m.f * FS; key = m.r0 < 0; const sb = (x, y) => { step16 = C.stepAt(m.step16, m.qmap, C.sbAt(x, y)); step = step16 / 16; lam = LAMK * step * step; lamS = Math.sqrt(lam) * 0.9 }; M = new C.Map8(); ev = []; T = { res: 0, n32: 0, skip: 0 }; const heads = [], rows = []; const row = y => { rows.push(ev.length); if (m.starts.includes(y / 32)) { heads.push(ev.length); HS = C.newHist() } }
+    if (key) for (let y = 0; y < H; y += 32) for (let x = 0; x < W; x += 32) { if (!x) row(y); sb(x, y); putIntra(treeIntra(x, y, 32)) }
     else {
       refs = [m.s0, m.s1].map(s => RF.subarray(s * C.REFSIZE, (s + 1) * C.REFSIZE)); const me = small(S, off); COARSE = [m.r0, m.r1].map(f => [me, small(R, f * FS)])
-      for (let y = 0; y < H; y += 32) for (let x = 0; x < W; x += 32) { sb(x, y); putInter(treeInter(x, y, 32, [[coarse(0, x, y)], [coarse(1, x, y)]])) }
+      for (let y = 0; y < H; y += 32) for (let x = 0; x < W; x += 32) { if (!x) row(y); sb(x, y); putInter(treeInter(x, y, 32, [[coarse(0, x, y)], [coarse(1, x, y)]])) }
     }
-    C.deblock(R, off, M, m.step16, key, DBK, m.qmap)
+    C.deblock(R, off, M, m.step16, key, m.qmap)
     let e = 0, ec = 0; for (let i = 0; i < W * 570; i++) { const d = S[off + i] - R[off + i]; e += d * d } for (let i = W * H; i < FS; i++) { const d = S[off + i] - R[off + i]; ec += d * d }
     if (m.slot >= 0) C.buildRef(R, off, RF.subarray(m.slot * C.REFSIZE, (m.slot + 1) * C.REFSIZE))
-    parentPort.postMessage({ f: m.f, ev: Int32Array.from(ev), mse: e / (W * 570), msec: ec / (W * H / 2), T })
+    parentPort.postMessage({ f: m.f, ev: Int32Array.from(ev), heads, rows, mse: e / (W * 570), msec: ec / (W * H / 2), T })
   })
 } else {
   // ================================================ the whole clip =====================================================
-  const [, , inp, outBin, outYuv] = process.argv, n = +(E.N ?? 96), gop = +(E.GOP ?? 16), budget = +(E.KB ?? 115) * 8000, lv = (E.LV ?? '0.5,0.7,1.05,1.4,1.75,2.2').split(',').map(Number)
+  const [, , inp, outBin, outYuv] = process.argv, n = +(E.N ?? 96), gop = +(E.GOP ?? 16), budget = +(E.KB ?? (C.PAGE_W * 3 - 100) / 1000) * 8000, lv = (E.LV ?? '0.5,0.7,1.05,1.4,1.75,2.2').split(',').map(Number)
   const file = readFileSync(inp), src = new SharedArrayBuffer(n * FS), rec = new SharedArrayBuffer(n * FS); new Uint8Array(src).set(file.subarray(0, n * FS))
   const ord = C.order(n, gop), slots = new Map(); ord.filter(o => o.ref).forEach((o, i) => slots.set(o.f, i))
   const ref = new SharedArrayBuffer(slots.size * C.REFSIZE), pool = Array.from({ length: +(E.WORKERS ?? 14) }, () => new Worker(new URL(import.meta.url), { workerData: { env: { ...E }, src, rec, ref } }))
@@ -204,10 +208,13 @@ if (!isMainThread) {
   if (E.VERBOSE) for (let y = 0; y < H / 32; y++) console.log(Array.from(qmap.subarray(y * W / 32, (y + 1) * W / 32)).join(''))
   const costs = new Float32Array(C.NCTX * 16).fill(4); const pri = E.PRI ?? 'prior.json'
   if (existsSync(pri)) { const p = JSON.parse(readFileSync(pri, 'utf8')); if (p.length === costs.length) costs.set(p) }
+  // slices: whole block rows, decoded side by side; about SLICE letters each, by the rows' letters in the pass before
+  const starts = new Map(ord.map(o => [o.f, o.r0 < 0 ? Array.from({ length: H / 32 }, (_, i) => i) : [0]])), SLICE = +(E.SLICE ?? 2600)
+  function cut(res) { for (const o of ord) { if (o.r0 < 0) continue; const { ev, rows } = res.get(o.f), per = rows.map((a, i) => { let k = 0; for (let j = a; j < (rows[i + 1] ?? ev.length); j++) if (ev[j] < 0) j++; else k++; return k }), tot = per.reduce((a, b) => a + b, 0), want = Math.ceil(tot / SLICE), s = [0]; let acc = 0; per.forEach((k, i) => { if (i && s.length < want && acc >= tot * s.length / want) s.push(i); acc += k }); starts.set(o.f, s) } }
   function pass(base) {
     return new Promise((ok, no) => {
       const res = new Map(), left = new Set(ord), idle = [...pool]
-      const kick = () => { for (const o of left) { if (!idle.length) return; if ((o.r0 < 0 || res.has(o.r0)) && (o.r1 < 0 || res.has(o.r1))) { left.delete(o); const w = idle.pop(); w.removeAllListeners(); w.on('error', no); w.once('message', m => { res.set(o.f, m); idle.push(w); if (res.size === n) ok(res); else kick() }); w.postMessage({ ...o, qmap, cost: costs, step16: Math.max(16, Math.round(base * lv[o.level] * 16)), slot: slots.get(o.f) ?? -1, s0: slots.get(o.r0), s1: slots.get(o.r1) }) } } }
+      const kick = () => { for (const o of left) { if (!idle.length) return; if ((o.r0 < 0 || res.has(o.r0)) && (o.r1 < 0 || res.has(o.r1))) { left.delete(o); const w = idle.pop(); w.removeAllListeners(); w.on('error', no); w.once('message', m => { res.set(o.f, m); idle.push(w); if (res.size === n) ok(res); else kick() }); w.postMessage({ ...o, qmap, starts: starts.get(o.f), cost: costs, step16: Math.max(16, Math.round(base * lv[o.level] * 16)), slot: slots.get(o.f) ?? -1, s0: slots.get(o.r0), s1: slots.get(o.r1) }) } } }
       kick()
     })
   }
@@ -222,7 +229,7 @@ if (!isMainThread) {
       const cdf = [0]; for (let s = 0; s < 16; s++) cdf.push(cdf[s] + q[s]); cdfs.push({ cdf, last }); tb += 4 + 8 * last
       for (let s = 0; s < 16; s++) { const b = q[s] ? -Math.log2(q[s] / 256) : 12; bits += q0[s] * (q0[s] ? b : 0); costs[c * 16 + s] = tot ? -Math.log2((q0[s] + 0.3) / (tot + 5)) : 4 }
     }
-    return { bits: bits + tb + n * 28, tb, rawBits, cdfs }
+    return { bits: bits + tb + C.TB * 24 + [...starts.values()].flat().length * 8, tb, rawBits, cdfs }
   }
   const t0 = Date.now(); let base = +(E.BASE ?? 9), res, tab, hist = []
   const tries = +(E.TRIES ?? 5)
@@ -230,15 +237,21 @@ if (!isMainThread) {
     res = await pass(base); tab = tables(res); hist.push([base, tab.bits])
     if (E.VERBOSE) console.log(`  base ${base.toFixed(3)} -> ${(tab.bits / 8000).toFixed(1)} KB, ${((Date.now() - t0) / 1000).toFixed(0)} s`)
     if (i > 0 && tab.bits <= budget && tab.bits > budget * 0.99) break
-    if (i < tries - 1) base *= (tab.bits / (budget * 0.996)) ** 0.85
+    if (i < tries - 1) cut(res); if (i < tries - 1) base *= (tab.bits / (budget * 0.994)) ** 1.1
   }
   for (const w of pool) w.terminate()
   writeFileSync(E.PRIOUT ?? pri, JSON.stringify(Array.from(costs)))
   const by = {}; let mse = 0, msec = 0, let_ = 0, mx = 0
   for (const o of ord) { const r = res.get(o.f), L = (by[o.level] ??= { n: 0, b: 0, m: 0, skip: 0 }); let b = 0, k = 0; for (let i = 0; i < r.ev.length; i++) if (r.ev[i] < 0) { b -= r.ev[i]; i++ } else { k++; const c = r.ev[i] >> 4, s = r.ev[i] & 15, q = tab.cdfs[c].cdf; b -= Math.log2((q[s + 1] - q[s]) / 256) } let_ += k; if (o.level) mx = Math.max(mx, k); L.n++; L.b += b; L.m += r.mse; L.skip += r.T.skip / (W * H); mse += r.mse; msec += r.msec }
   const db = m => (10 * Math.log10(65025 / m)).toFixed(2)
-  console.log(`${E.TAG ?? 'run'}: ${(tab.bits / 8000).toFixed(1)} KB (tables ${(tab.tb / 8000).toFixed(1)}, raw ${(tab.rawBits / 8000).toFixed(1)}) base ${base.toFixed(2)} | Y ${db(mse / n)} C ${db(msec / n)} at 960 | letters ${let_}, most in an inter frame ${mx} | ${((Date.now() - t0) / 1000).toFixed(0)} s`)
+  console.log(`${E.TAG ?? 'run'}: ${(tab.bits / 8000).toFixed(1)} KB (tables ${(tab.tb / 8000).toFixed(1)}, raw ${(tab.rawBits / 8000).toFixed(1)}) base ${base.toFixed(2)} | Y ${db(mse / n)} C ${db(msec / n)} at 960 | letters ${let_}, most in an inter frame ${mx}, ${[...starts.values()].flat().length} slices | ${((Date.now() - t0) / 1000).toFixed(0)} s`)
   if (!E.QUIET) for (const l in by) console.log(`   level ${l}: ${by[l].n} frames, ${(by[l].b / 8000 / by[l].n).toFixed(2)} KB each, ${db(by[l].m / by[l].n)} dB, skip ${(100 * by[l].skip / by[l].n).toFixed(0)}%`)
   if (outYuv) writeFileSync(outYuv, new Uint8Array(rec))
-  const { writeStream } = await import('./stream.mjs').catch(() => ({})); if (writeStream) writeStream(outBin, { n, gop, lv: ord.map(o => Math.max(16, Math.round(base * lv[o.level] * 16))), ord, res, tab, dbk: DBK, qmap })
+  if (tab.bits <= budget) {
+    const words = makeWords({ n, ord, res, tab, qmap, starts, steps: ord.map(o => Math.max(16, Math.round(base * lv[o.level] * 16))) })
+    writeFileSync(outBin, Buffer.from(words.flatMap(w => [w >> 16, w >> 8 & 255, w & 255])))
+    const r8 = new Uint8Array(rec); let sum = [0, 0, 0]; for (let i = 0; i < W * 570; i++) sum[0] += r8[i]; for (let c = 0; c < 2; c++) for (let i = 0; i < CW * 285; i++) sum[c + 1] += r8[W * H + c * CW * CH + i]
+    const [y, u, v] = [(sum[0] / (W * 570) - 16) * 1.16438, sum[1] / (CW * 285) - 128, sum[2] / (CW * 285) - 128], hex = v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')
+    writeFileSync(outBin.replace(/\.bin$/, '') + '-video.svg', pageSvg(words, `#${hex(y + 1.79274 * v)}${hex(y - 0.21325 * u - 0.53291 * v)}${hex(y + 2.1124 * u)}`))
+  } else console.log('   over the page: nothing written; raise BASE or TRIES')
 }

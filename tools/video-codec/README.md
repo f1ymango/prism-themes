@@ -1,37 +1,55 @@
-# Video codec prototype (2026-12-30)
+# Video pages: a prototype
 
-CPU only, nothing in Prism uses it. 960 x 576 (570 shown), 4:2:0, 12 fps, a whole loop in about 115 KB.
-Clips, streams and pictures go in `work/`, which git ignores: never commit files made from a wallpaper.
+A moving wallpaper as real video: an 8 second loop (up to 96 frames, 960 x 570, 12 fps) in one Svg page of 131,072
+characters or fewer, decoded by a shader. Nothing in the plugin uses it yet.
 
-Input: raw 960 x 576 yuv420p at 12 fps, the picture in the top 570 rows. For example:
-`ffmpeg -t 8 -i clip.mp4 -vf "fps=12,crop=ih*1280/760:ih,scale=960:570:flags=area,pad=960:576:0:0,format=yuv420p" -f rawvideo work/in.yuv`
-(crop for a clip wider than the window; the scoring scripts also want the source at 1280 x 760 as `work/m4.yuv`, or `REFV=<name>`).
+The player runs in Claude Desktop on a fast GPU (tried on an RTX 5070 from a separate trial mod). It looks soft at full size: against the
+source at 1920 x 1140 the M4A1 loop has VMAF 50, and the same loop only shrunk to 960 x 570 has 88, so most of the loss is compression.
+
+Clips, pages and pictures go in `work/`, which git ignores: never commit files made from a wallpaper.
 
 ## Files
-- `common.mjs` shared integer steps; `enc.mjs` encoder; `stream.mjs` file format; `dec.mjs` decoder that sees only the file
-- `loop.mjs` finds the best loop cut; `score.mjs`, `up.sh`, `judge.sh`, `sweep.sh` measuring
-- `KB=115 ROI=cx,cy,rx,ry,step PRI=work/prior.json node enc.mjs in.yuv out.bin out.yuv`, then `node dec.mjs out.bin dec.yuv out.yuv`
+- `common.mjs` the integer steps shared by the encoder and the decoder, and the places of the words in a page
+- `enc.mjs` encoder; `stream.mjs` range coder and page words; `page.mjs` the Braille page (365 x 104 glyphs, 37,760 words)
+- `dec.mjs` decodes from the words alone; `make-player.mjs` writes the shader; `sim.mjs` and `shim.mjs` run the shader's code on the processor and compare it with `dec.mjs`
+- `loop.mjs` finds the best loop cut; `score.mjs`, `up.sh`, `judge.sh`, `sweep.sh` measure
+
+## Use
+```
+ffmpeg -t 8 -i clip.mp4 -vf "fps=12,crop=ih*1280/760:ih,scale=960:570:flags=area,pad=960:576:0:0,format=yuv420p" -f rawvideo work/in.yuv
+BASE=60 TRIES=4 PRI=work/prior.json node enc.mjs work/in.yuv work/clip.bin work/clip.yuv    # and work/clip-video.svg
+node dec.mjs work/clip.bin work/dec.yuv work/clip.yuv
+node make-player.mjs work/player.ts && node sim.mjs work/player.ts work/clip-video.svg work/dec.yuv 4
+```
+The crop is for a clip wider than the window. `ROI=cx,cy,rx,ry,k` multiplies the step by k inside an ellipse (0 to 1 of
+the picture), to protect a face. `BASE` is the first step tried; nothing is written while the result is over the page.
+The scoring scripts want the source at 1280 x 760 as `work/m4.yuv`, or `REFV=<name>`.
 
 ## Design
-- Key frame, anchors every 16 frames, and dyadic frames between them predicted from both sides (not key + forward only).
-  This order is where AV1's lead comes from: with its larger blocks, warps and other extras off it lost only 0.4 dB.
-- 32/16/8 blocks; quarter-pel 8-tap motion, 3 merge candidates; integer DCT 32 to 4; per-pixel deblock; static tables, range coder.
-- Inter blocks never use neighbouring pixels. Intra modes only in the key frame, in 320 x 64 tiles.
-- Each frame is its own stream. Five decoded pictures are held at once.
+- Frame order: a key frame, anchors every 16 frames, and dyadic frames between them predicted from both sides. This order is
+  where AV1's lead on the test clip comes from: without its larger blocks and extra tools it lost only 0.4 dB.
+- 32/16/8 blocks, quarter-pel 8-tap motion, integer DCT 4 to 32 (a 32 codes its lowest 16 x 16), a deblock, static tables, a range coder.
+- About 200 slices that need nothing from each other: contexts and motion candidates come from the slice's own last blocks.
+- The player decodes every letter once, at the start, into a list of blocks and coefficients. Then it rebuilds one picture a tick
+  from the list, five ticks ahead, into one of 12 slots (8 used here). Inter blocks need no neighbouring pixels.
 
-## Results (1280 x 760, ffmpeg average PSNR / SSIM / VMAF)
-| Clip | Simple H.264 | Prototype | AV1 |
-|---|---|---|---|
-| M4A1, 8 s | 29.4 / .898 / 51.7 | 33.7 / .945 / 78.0 (face protected: 33.4 / .943 / 76.7) | 34.8 / .963 / 82.6 |
-| Punklorde, first 10 s | 26.0 / .770 / 28.1 | 30.2 / .856 / 61.0 | 30.7 / .918 (measured earlier) |
+## Results (1280 x 760, ffmpeg's average PSNR / SSIM / VMAF; 112.8 KB)
+| Clip | Simple H.264 | First version, processor only | This version | AV1 |
+|---|---|---|---|---|
+| M4A1, 8 s | 29.4 / .898 / 51.7 | 33.4 / .943 / 76.7 | 32.8 / .935 / 73.4 | 34.8 / .963 / 82.6 |
 
+- Punklorde (first 10 s, first version): 30.2 / .856 / 61.0, simple H.264 26.0 / .770 / 28.1.
 - Prism 0.13's motion on M4A1, measured earlier and not rerun here: 20.9 / .868.
-- Decoder output equals the encoder's in every value on every file checked.
-- M4A1's 24 s file is one 8 s loop three times. Coding all 24 s in 115 KB gives 29.6 / .893 / 54.4: too soft.
-- Automatic extra bits for low-contrast texture (AQ) lowered every score; off by default. The ROI setting helps a face.
-- Weak points: dark hair strands and fine fabric are softer than today's HD key frame.
+- Weak points: dark hair strands and fine fabric are softer than the HD key frame.
 
-## Open before a shader
-- About 480,000 letters per 8 s loop, 27,500 in the largest inter frame; the key frame is a single stream and must be split.
-- Motion candidates read the row above; the shader must wait for it.
-- 115 KB needs the fuller Braille page (about 370 x 104), untested. Step limits, 24 fps, Ellen and Miku: untested.
+## Shader limits met on the way
+- All shapes of a shader share 65,536 vertices; they draw into 8 or 16 bit buffers only; 24 passes with tables; 160 MB with every buffer counted twice.
+- The estimated frame time decides: 10 ms at 30 fps on a fast GPU. A read whose offset is scaled in place, or comes from a value
+  with no known bounds, is priced as scattered (up to 57 times). Work offsets out in a small pass and clamp them.
+- `cover` is a hard limit as well as a price: past it, the app drops points. It fits a share of the draw's target, with a single-pixel point
+  counted as about 8.5 texels. Measured at 0.05 into 1024 x 512: every frame of 3,095 points or fewer was whole, every one of 3,110 or more
+  was not; up to 8,700 points into 240 x 72 never showed, even at 0.25. The first players lost a third of their list and the whole block map
+  to this: a grey picture with only the residue moving. The same passes in plain WebGL on the same card lost nothing. `sim.mjs` now stops
+  when a draw goes over, and prints how much of its cover each draw used.
+- A shader that flashes is stopped, its Svg shows, and no shader starts for at least 60 seconds. Never show a store that empties
+  between pictures as it is.
