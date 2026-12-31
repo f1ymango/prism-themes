@@ -1,9 +1,10 @@
 // stream.mjs: the words of a page (24 bits each):
 //   0 'PRV', 1 frames | slices << 12, 2 the stream's first word
 // Pictures d: 0 to 3 the parts of the still, then the coding order from its second frame on (the first is the still, halved)
-//   FR0 + d  picture d: its slot << 20 | past reference's slot << 16 | other reference's << 12 | step in 1/16ths
+//   FR0 + d  picture d: its slot << 20 | past reference's slot << 16 | other reference's << 12 | step in 1/16ths; bit 19: motion to follow is in the other
+//   reference, or with bit 23 in the past one
 //   FR1 + d  its first coefficient, FR2 + d its first block (both counted over the whole loop); after the last picture the totals
-//   DSP + f  the slot of the frame shown at tick f
+//   DSP + f  the slot of the frame reached at tick f; bits 3, 4: where the motion from the frame before is, 1 in this frame's own, 2 in the one before's; bit 5: on its other side
 //   SL + 4 s  slice s: d << 10 | first 32 x 32 block (it ends where the next of its picture starts); its first bit in the stream; its first coefficient; its first block
 //   QM ..    the step map, 2 bits a 32 x 32 block, 12 a word, low bits first
 //   CT ..    each context's table offset (12 bits, 2 a word, high first), TB .. the tables' bytes, 3 a word, then the stream
@@ -26,7 +27,7 @@ export function makeWords({ n, ord, pics, res, tab, qmap, starts, steps }) {
   let most = [0, 0]
   pics.forEach((o, d) => {
     const { ev, heads } = res.get(o.f), sbs = starts.get(o.f)
-    w[C.FR0 + d] = (slot.get(o.f) ?? 0) << 20 | (slot.get(o.r0) ?? 0) << 16 | (slot.get(o.r1) ?? 0) << 12 | steps[d]; w[C.FR1 + d] = items; w[C.FR2 + d] = blocks
+    w[C.FR0 + d] = (o.tm === 2 ? 1 << 23 : 0) | (o.tm ? 1 << 19 : 0) | (slot.get(o.f) ?? 0) << 20 | (slot.get(o.r0) ?? 0) << 16 | (slot.get(o.r1) ?? 0) << 12 | steps[d]; w[C.FR1 + d] = items; w[C.FR2 + d] = blocks
     const first = items, firstB = blocks
     sbs.forEach((r, i) => {
       slices.push([d << 10 | r, bits.length, items, blocks]); const rc = rangeEncoder(tab.cdfs)
@@ -37,7 +38,11 @@ export function makeWords({ n, ord, pics, res, tab, qmap, starts, steps }) {
     if (items - first > C.MAXC * draws || blocks - firstB > C.MAXB * draws) throw new Error(`frame ${o.f} has ${items - first} coefficients and ${blocks - firstB} blocks: more than its draws place`)
     if (draws === 1) most = [Math.max(most[0], items - first), Math.max(most[1], blocks - firstB)]
   })
-  ord.forEach(o => { w[C.DSP + o.f] = slot.get(o.f) })
+  const by = new Map(ord.map(o => [o.f, o]))
+  ord.forEach(o => {
+    const p = by.get(o.f - 1), at = !p ? 0 : o.r0 === p.f ? 1 : o.r1 === p.f ? 5 : p.r0 === o.f ? 2 : p.r1 === o.f ? 6 : 0
+    w[C.DSP + o.f] = slot.get(o.f) | at << 3
+  })
   if (slices.length > C.SLN) throw new Error(`${slices.length} slices`)
   slices.forEach((s, i) => s.forEach((v, k) => { w[C.SL + 4 * i + k] = v })); w[C.FR1 + pics.length] = items; w[C.FR2 + pics.length] = blocks
   if (items + 2 * blocks > 524288) throw new Error('too many items')

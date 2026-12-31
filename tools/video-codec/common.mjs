@@ -24,7 +24,7 @@ export const PB = bucket([1, 3, 6, 15, 40]), RB = bucket([2, 3]), KB = bucket([1
 let nc = 0; const take = n => { const c = nc; nc += n; return c }
 // t: 0 key, 1 inter; p: 0 luma, 1 chroma; z: size 0..3 = 4 8 16 32
 export const C_N = take(2 * 2 * 4), C_RUN = take(2 * 2 * 4 * 18), C_LEV = take(2 * 2 * 4 * 12)
-export const C_PART = take(2 * 2 * 3), C_KIND = take(3 * 3), C_CBF = take(2 * 3 * 3), C_MASK = take(3), C_MV = take(4), C_IMODE = take(16), C_CMODE = take(3)
+export const C_PART = take(2 * 2 * 3), C_KIND = take(3 * 3), C_CBF = take(2 * 3 * 3), C_MASK = take(3), C_MV = take(4), C_IMODE = take(16), C_CMODE = take(3), C_ANG = take(3)
 export const NCTX = nc
 export const TPZ = (t, p, z) => (t * 2 + p) * 4 + z
 
@@ -34,6 +34,8 @@ export function order(n, gop) {
   let prev = 0, older = 0
   const split = (a, b, l) => { const m = (a + b) >> 1; if (m === a) return; out.push({ f: m, level: l, r0: a, r1: b }); split(a, m, l + 1); split(m, b, l + 1) }
   while (prev < n - 1) { const b = Math.min(n - 1, prev + gop); out.push({ f: b, level: 1, r0: prev, r1: older }); split(prev, b, 2); older = prev; prev = b }
+  // tm: which reference was coded later, 1 the other, 2 the past one: its motion is the one to follow. Anchors follow nothing
+  const lv = new Map(out.map(o => [o.f, o.level])); for (const o of out) o.tm = o.level < 2 ? 0 : lv.get(o.r0) > Math.max(1, lv.get(o.r1)) ? 2 : 1
   const isRef = new Set(out.flatMap(o => [o.r0, o.r1])); for (const o of out) o.ref = isRef.has(o.f)
   return out
 }
@@ -49,23 +51,29 @@ for (const N of [4, 8, 16, 32]) {
   const z = [], S = Math.min(N, 16); for (let s = 0; s < 2 * S - 1; s++) for (let i = 0; i <= s; i++) { const r = s % 2 ? i : s - i, c = s - r; if (r < S && c < S) z.push(r * N + c) }
   ZZ[N] = Int32Array.from(z)
 }
+/** sine waves that start small at the predicted edge (DST-VII), for the still's luma */
+export const SIN = {}
+for (const N of [4, 8, 16]) { const b = new Int32Array(N * N); for (let u = 0; u < N; u++) for (let x = 0; x < N; x++) b[u * N + x] = Math.round(4096 * 2 / Math.sqrt(2 * N + 1) * Math.sin((Math.PI * (2 * u + 1) * (x + 1)) / (2 * N + 1))); SIN[N] = b }
+/** which way a mode's error grows: 1 downwards, 2 rightwards */
+export const GROW = [0, 1, 2, 3, 3, 0, 1, 1, 1, 1, 1, 3, 2, 2, 2, 2]
 const tmp = new Float64Array(1024)
 /** coefficients c (in 1/16ths, raster [v * N + u]) -> residual added to the N x N at out[o] (stride s), clipped */
-export function inverse(c, N, out, o, s) {
-  const B = BAS[N]; tmp.fill(0, 0, N * N)
+export function inverse(c, N, out, o, s, sin = 0) {
+  const B = sin & 2 ? SIN[N] : BAS[N], BV = sin & 1 ? SIN[N] : BAS[N]; tmp.fill(0, 0, N * N)
   for (let v = 0; v < N; v++) {
     let any = false
     for (let u = 0; u < N; u++) { const q = c[v * N + u]; if (q) { any = true; const k = u * N; for (let x = 0; x < N; x++) tmp[v * N + x] += q * B[k + x] } }
     if (any) for (let x = 0; x < N; x++) tmp[v * N + x] = Math.floor((tmp[v * N + x] + 2048) / 4096)
   }
   for (let x = 0; x < N; x++) for (let y = 0; y < N; y++) {
-    let a = 0; for (let v = 0; v < N; v++) { const t = tmp[v * N + x]; if (t) a += t * B[v * N + y] }
+    let a = 0; for (let v = 0; v < N; v++) { const t = tmp[v * N + x]; if (t) a += t * BV[v * N + y] }
     const i = o + y * s + x; out[i] = clamp(out[i] + Math.floor((a + 32768) / 65536), 0, 255)
   }
 }
 
 // --- motion compensation ---
-const F8 = [[0, 0, 0, 64, 0, 0, 0, 0], [-1, 4, -10, 58, 17, -5, 1, 0], [-1, 4, -11, 40, 40, -11, 4, -1], [0, 1, -5, 17, 58, -10, 4, -1]]
+/** quarter-pel weights: six in use, so that the player reads 12 texels a reference */
+export const F8 = [[0, 0, 0, 64, 0, 0, 0, 0], [0, 1, -7, 56, 18, -5, 1, 0], [0, 2, -9, 39, 39, -9, 2, 0], [0, 1, -5, 18, 56, -7, 1, 0]]
 export const F4 = [[0, 64, 0, 0], [-2, 58, 10, -2], [-4, 54, 16, -2], [-6, 46, 28, -4], [-4, 36, 36, -4], [-4, 28, 46, -6], [-2, 16, 54, -4], [-2, 10, 58, -2]]
 /** a decoded frame -> its padded quarter-pel planes (the shader interpolates on the fly to the same integers) */
 export function buildRef(rec, o, R) {
@@ -103,19 +111,33 @@ export function mcChroma(R, c, x, y, N, mx, my, out) {
     out[j * N + e] = clamp((a + 2048) >> 12, 0, 255)
   }
 }
-const pa = new Uint8Array(1024)
+const pa = new Uint8Array(1024), ca = new Uint8Array(64)
+/** the vectors a cell of 8 x 8 takes from the motion between its picture's two references. mf: the later coded one's cells (dir, 4 vector parts), tm: 1 it is the other
+ * reference (its motion to the past one), 2 it is the past one (its motion to the other). -> [to past x y, to other x y] */
+export function follow(mf, tm, cx, cy) {
+  if (!tm) return [0, 0, 0, 0]
+  const at = (x, y) => { const k = (clamp(y, 0, MH - 1) * MW + clamp(x, 0, MW - 1)) * 5, d = mf[k], s = tm === 1 ? 1 : 3, o = 4 - s; return d & (tm === 1 ? 1 : 2) ? [mf[k + s], mf[k + s + 1]] : d ? [-mf[k + o], -mf[k + o + 1]] : [0, 0] }
+  let [a, b] = at(cx, cy); [a, b] = at(cx - (((a >> 1) + 16) >> 5), cy - (((b >> 1) + 16) >> 5))
+  const h = [a >> 1, b >> 1], v = tm === 1 ? [a - h[0], b - h[1], -h[0], -h[1]] : [-h[0], -h[1], a - h[0], b - h[1]]
+  return [mvClamp(v[0], cx * 8, 8, W), mvClamp(v[1], cy * 8, 8, H), mvClamp(v[2], cx * 8, 8, W), mvClamp(v[3], cy * 8, 8, H)]
+}
 /** m: { dir (1 past, 2 future, 3 both), v: [mx0, my0, mx1, my1] }; p 0 luma, 1 2 chroma (x y N in that plane) */
 export function predictInter(refs, m, p, x, y, N, out) {
   if (!m.dir) { out.fill(128, 0, N * N); return }
+  if (m.cv) { const n = p ? 4 : 8, c = N / n; for (let j = 0; j < c; j++) for (let i = 0; i < c; i++) { predictInter(refs, { dir: m.dir, v: m.cv[j * c + i] }, p, x + i * n, y + j * n, n, ca); for (let k = 0; k < n; k++) for (let e = 0; e < n; e++) out[(j * n + k) * N + i * n + e] = ca[k * n + e] } return }
   const go = (r, mx, my, o) => (p ? mcChroma(refs[r], p - 1, x, y, N, mx, my, o) : mcLuma(refs[r], x, y, N, mx, my, o)), v = m.v
-  if (m.dir === 1) go(0, v[0], v[1], out); else if (m.dir === 2) go(1, v[2], v[3], out)
-  else { go(0, v[0], v[1], out); go(1, v[2], v[3], pa); for (let i = 0; i < N * N; i++) out[i] = (out[i] + pa[i] + 1) >> 1 }
+  const p0 = m.dir & 4 ? 2 : 0, dr = m.dir & 3; if (dr === 1) go(p0, v[0], v[1], out); else if (dr === 2) go(1, v[2], v[3], out)
+  else { go(p0, v[0], v[1], out); go(1, v[2], v[3], pa); for (let i = 0; i < N * N; i++) out[i] = (out[i] + pa[i] + 1) >> 1 }
 }
 
 // --- the block map (8 x 8 cells) and motion candidates ---
 export class Map8 {
   constructor() { const n = MW * MH; this.done = new Uint8Array(n); this.dir = new Uint8Array(n); this.v = new Int16Array(n * 4); this.cbf = new Uint8Array(n); this.tx = new Uint8Array(n); }
-  set(x, y, N, b) { const n = N >> 3; for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const k = ((y >> 3) + j) * MW + (x >> 3) + i; this.done[k] = 1; this.dir[k] = b.dir; this.v.set(b.v, k * 4); this.cbf[k] = b.cbf; this.tx[k] = b.mask ? LG[N] - 1 : LG[N] } }
+  set(x, y, N, b) { const n = N >> 3; for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const k = ((y >> 3) + j) * MW + (x >> 3) + i; this.done[k] = 1; this.dir[k] = b.dir | (b.cv ? 8 : 0); this.v.set(b.cv ? b.cv[j * n + i] : b.v, k * 4); this.cbf[k] = b.cbf; this.tx[k] = b.mask ? LG[N] - 1 : LG[N] } }
+  /** the motion above a block, one for every 16 pixels: the last row of the 32 x 32 blocks over it. None from another slice (it starts at block sb0), or where motion is followed */
+  above(x, y, N, sb0) { const X = (x + (N >> 1)) & ~15, Y = (y & ~31) - 1; if (Y < 0 || sbAt(X, Y) < sb0) return null; const k = (Y >> 3) * MW + (X >> 3); return this.dir[k] && this.dir[k] < 8 ? [this.dir[k], ...this.v.subarray(k * 4, k * 4 + 4)] : null }
+  /** what later pictures follow, five numbers a cell */
+  field(q) { for (let k = 0; k < MW * MH; k++) { const d = this.dir[k]; q[k * 5] = d & 4 ? d & 2 : d & 3; for (let i = 0; i < 4; i++) q[k * 5 + 1 + i] = this.v[k * 4 + i] } }
   undo(x, y, N) { const n = N >> 3; for (let j = 0; j < n; j++) this.done.fill(0, ((y >> 3) + j) * MW + (x >> 3), ((y >> 3) + j) * MW + (x >> 3) + n) }
   at(x, y) { if (x < 0 || y < 0 || x >= W || y >= H) return -1; const k = (y >> 3) * MW + (x >> 3); return this.done[k] ? k : -1 }
 }
@@ -125,14 +147,15 @@ const same = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] =
 /** the state after block b: { dir, v, cbf, lg, kind, mode } */
 export function push(h, b) {
   let list = h.list
-  if (b.dir) { const m = [b.dir, ...b.v], i = list.findIndex(q => same(q, m)); list = [m, ...list.filter((_, k) => k !== (i < 0 ? 3 : i))] }
-  return { list, b1: { cbf: b.cbf & 1, lg: LG[b.N], merged: b.kind < 4 ? 1 : 0, g: mGroup(b.mode ?? 0) }, b2: h.b1 }
+  if (b.dir && !b.cv) { const m = [b.dir, ...b.v], i = list.findIndex(q => same(q, m)); list = [m, ...list.filter((_, k) => k !== (i < 0 ? 3 : i))] }
+  return { list, b1: { cbf: b.cbf & 1, lg: LG[b.N], merged: b.kind < 4 || (b.kind > 7 && b.kind < 11) ? 1 : 0, g: mGroup(b.mode ?? 0) }, b2: h.b1 }
 }
 export const cnt = (h, f) => (h.b1 && f(h.b1) ? 1 : 0) + (h.b2 && f(h.b2) ? 1 : 0)
 /** the merge motions at a block (clamped to it; two may coincide) and the predictors for new vectors */
-export function candidates(h, x, y, N) {
-  const pv = [0, 0, 0, 0]
-  for (let r = 0; r < 2; r++) { const m = h.list.find(q => q[0] >> r & 1); if (m) { pv[2 * r] = m[1 + 2 * r]; pv[2 * r + 1] = m[2 + 2 * r] } }
+export function candidates(h, x, y, N, ab = null) {
+  const pv = [0, 0, 0, 0]; if (ab) h = { list: same(ab, h.list[0]) ? h.list : [h.list[0], ab, ...h.list.slice(1).filter(q => !same(q, ab)).slice(0, 2)] }
+  for (let r = 0; r < 2; r++) { const m = h.list.find(q => q[0] >> r & 1 && !(r === 0 && q[0] & 4)); if (m) { pv[2 * r] = m[1 + 2 * r]; pv[2 * r + 1] = m[2 + 2 * r] } }
+  { const m = h.list.find(q => (q[0] & 5) === 5) ?? [0, 0, 0]; pv.push(m[1], m[2]) }
   return { pv, merge: h.list.map(([dir, a, b, c, d]) => ({ dir, v: [dir & 1 ? mvClamp(a, x, N, W) : 0, dir & 1 ? mvClamp(b, y, N, H) : 0, dir & 2 ? mvClamp(c, x, N, W) : 0, dir & 2 ? mvClamp(d, y, N, H) : 0] })) }
 }
 
@@ -146,7 +169,7 @@ const zAt = (x, y) => (x >> 3 & 1) | (y >> 3 & 1) << 1 | (x >> 4 & 1) << 2 | (y 
 /** is the block above and to the right decoded before this one (luma places)? */
 const trDone = (x, y, N) => y % 32 === 0 || ((x + N) % 32 !== 0 && zAt(x + N, y - 1) < zAt(x, y))
 /** sc: 1 luma, 2 chroma */
-export function predictIntra(rec, o, w, sc, x, y, N, mode, out) {
+export function predictIntra(rec, o, w, sc, x, y, N, mode, out, turn = 0) {
   const tw = TW / sc, th = TH / sc, hasT = y % th > 0, hasL = x % tw > 0, hasTR = hasT && x % tw + N < tw && trDone(x * sc, y * sc, N * sc), a = o + y * w + x
   const t0 = hasT ? 0 : hasL ? rec[a - 1] : 128
   for (let i = 0; i < 2 * N; i++) T[i] = hasT ? rec[a - w + (hasTR ? i : Math.min(i, N - 1))] : t0
@@ -154,7 +177,7 @@ export function predictIntra(rec, o, w, sc, x, y, N, mode, out) {
   const c = hasT && hasL ? rec[a - w - 1] : hasT ? T[0] : hasL ? L[0] : 128
   if (mode === 0) { let s = 4; for (let i = 0; i < 4; i++) { const k = ((2 * i + 1) * N) >> 3; s += T[k] + L[k] } out.fill(s >> 3, 0, N * N); return } // four places a side, at any size
   if (mode > 4) {
-    const n = Math.round(ANG[mode - 5] / 3.75), co = cot64(n), ta = tan64(n)
+    const n = Math.round(ANG[mode - 5] / 3.75) + turn, co = cot64(n), ta = tan64(n)
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
       const xr = i * 64 + (j + 1) * co
       if (n < 48 && xr >= -64) { const e = Math.floor(xr / 64), f = xr - 64 * e, q = z => (z < 0 ? c : T[Math.min(z, 2 * N - 1)]); out[j * N + i] = (q(e) * (64 - f) + q(e + 1) * f + 32) >> 6 }
@@ -180,6 +203,7 @@ export function deblock(rec, o, M, frameStep16, key, qmap, part = -1) {
     if (!M.dir[k] || !M.dir[q]) return 4
     if ((M.cbf[k] | M.cbf[q]) & 1) return 3
     if (M.dir[k] !== M.dir[q]) return 2
+    if (M.dir[k] > 7) return 0 // both followed: the player does not look at their vectors here
     for (let i = 0; i < 4; i++) if (Math.abs(M.v[k * 4 + i] - M.v[q * 4 + i]) >= 4) return 2
     return 0
   }
@@ -211,12 +235,12 @@ export function deblock(rec, o, M, frameStep16, key, qmap, part = -1) {
 }
 
 // --- the words (24 bits each) a page carries; fixed places, for up to 96 frames (with the still, 99 pictures) and 224 slices ---
-export const PAGE_W = 128 * 295
+export const PAGE_W = 128 * 320
 export const FR0 = 16, FR1 = 116, FR2 = 217, DSP = 318, SL = 414, SLN = 224, QM = SL + 4 * SLN, CT = QM + 45, TB = CT + ((NCTX + 2) >> 1)
 /** the most coefficients and blocks of one picture (the player's points a draw) */
-export const MAXC = 20000, MAXB = 4000
+export const MAXC = 14000, MAXB = 3000
 /** a part of the still may take up to PRE draws */
-export const PRE = 3
+export const PRE = 4
 export const SLOTS = 8, LEAD = 5
 /** which picture slot each frame lives in: the video's first frame has slot 0 for good, the others 1 to 7. Frame number d of the coding order is
  * decoded at tick d - LEAD of the loop (before it for the first few), shown at its own tick, and kept while others need it. */
