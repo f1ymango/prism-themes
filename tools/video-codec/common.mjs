@@ -6,6 +6,14 @@ export const MW = W / 8, MH = H / 8
 // a fixed map of the picture's 32 x 32 blocks: each one's step is the frame's times QK / 16
 export const QK = [10, 13, 16, 20], NSB = (W / 32) * (H / 32), sbAt = (x, y) => (y >> 5) * (W / 32) + (x >> 5)
 export const stepAt = (step16, qmap, sb) => Math.max(16, (step16 * QK[qmap[sb]] + 8) >> 4)
+/** the still is four pictures of the video's size (left to right, top to bottom); its step map is the video's, seen twice as large */
+export const PARTS = 4, sbOf = (part, x, y) => (part < 0 ? sbAt(x, y) : sbAt((part & 1) * CW + (x >> 1), (part >> 1) * CH + (y >> 1)))
+/** the video's first frame: the still (its parts from place p on in rec) made half as large, written at o. Never a tie to round, so a card's own
+ * averaging of four texels gives the same */
+export function halve(rec, p, o) {
+  const go = (w, h, di, si) => { for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const X = 2 * x, Y = 2 * y, q = (X >= w ? 1 : 0) + (Y >= h ? 2 : 0), i = p + q * FS + si + (Y % h) * w + (X % w); rec[o + di + y * w + x] = (rec[i] + rec[i + 1] + rec[i + w] + rec[i + w + 1] + 1) >> 2 } }
+  go(W, H, 0, 0); for (let c = 0; c < 2; c++) go(CW, CH, W * H + c * CW * CH, W * H + c * CW * CH)
+}
 export const clamp = (v, a, b) => (v < a ? a : v > b ? b : v)
 
 // --- letters: classes with raw bits, contexts ---
@@ -128,8 +136,8 @@ export function candidates(h, x, y, N) {
   return { pv, merge: h.list.map(([dir, a, b, c, d]) => ({ dir, v: [dir & 1 ? mvClamp(a, x, N, W) : 0, dir & 1 ? mvClamp(b, y, N, H) : 0, dir & 2 ? mvClamp(c, x, N, W) : 0, dir & 2 ? mvClamp(d, y, N, H) : 0] })) }
 }
 
-// --- intra prediction (the key frame), KA2's modes at any size; tiles of 320 x 64 that prediction never crosses ---
-export const TW = 320, TH = 64
+// --- intra prediction (the key frame), KA2's modes at any size; tiles of 64 x 64 that prediction never crosses ---
+export const TW = 64, TH = 64
 const T64 = Array.from({ length: 24 }, (_, n) => Math.round(64 * Math.tan((3.75 * n * Math.PI) / 180)))
 const cot64 = n => (n === 48 ? -1e9 : n < 24 ? T64[24 - n] : n === 24 ? 0 : n < 48 ? -T64[n - 24] : T64[72 - n]), tan64 = n => (n === 24 ? 1e9 : n < 24 ? T64[n] : n < 48 ? -T64[48 - n] : n === 48 ? 0 : T64[n - 48])
 const ANG = [45, 56.25, 67.5, 78.75, 101.25, 112.5, 135, 146.25, 157.5, 168.75, 202.5] // modes 5..15
@@ -144,7 +152,7 @@ export function predictIntra(rec, o, w, sc, x, y, N, mode, out) {
   for (let i = 0; i < 2 * N; i++) T[i] = hasT ? rec[a - w + (hasTR ? i : Math.min(i, N - 1))] : t0
   for (let i = 0; i < N; i++) L[i] = hasL ? rec[a + i * w - 1] : hasT ? T[0] : 128
   const c = hasT && hasL ? rec[a - w - 1] : hasT ? T[0] : hasL ? L[0] : 128
-  if (mode === 0) { let s = 8; for (let i = 0; i < 8; i++) { const k = Math.floor((i * N) / 8); s += T[k] + L[k] } out.fill(s >> 4, 0, N * N); return } // eight places a side, at any size
+  if (mode === 0) { let s = 4; for (let i = 0; i < 4; i++) { const k = ((2 * i + 1) * N) >> 3; s += T[k] + L[k] } out.fill(s >> 3, 0, N * N); return } // four places a side, at any size
   if (mode > 4) {
     const n = Math.round(ANG[mode - 5] / 3.75), co = cot64(n), ta = tan64(n)
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
@@ -166,7 +174,7 @@ export const mGroup = m => (m === 0 || m === 3 ? 0 : m === 4 ? 1 : m === 1 || (m
 export const C_CHROMA = [-1, 0, 4, 1, 2] // chroma mode letter -> mode (-1: luma's)
 
 // --- deblock: per pixel decisions on an 8 x 8 grid, vertical edges then horizontal; integers only ---
-export function deblock(rec, o, M, frameStep16, key, qmap) {
+export function deblock(rec, o, M, frameStep16, key, qmap, part = -1) {
   const strength = (k, q) => {
     if (key) return 4
     if (!M.dir[k] || !M.dir[q]) return 4
@@ -195,20 +203,22 @@ export function deblock(rec, o, M, frameStep16, key, qmap) {
     const k = by * MW + bx, q = vert ? k - 1 : k - MW, n = 1 << (M.tx[k] - 1), n2 = 1 << (M.tx[q] - 1), at = vert ? bx : by
     if (at % n && at % n2) continue // inside one transform on both sides
     const s = strength(k, q); if (!s) continue
-    const st = stepAt(frameStep16, qmap, sbAt(bx * 8, by * 8)) * s
+    const st = stepAt(frameStep16, qmap, sbOf(part, bx * 8, by * 8)) * s
     const tc = Math.max(1, (st * 31 + 4096) >> 13), bt = (st * 307) >> 13
     const a = o + by * 8 * W + bx * 8; for (let i = 0; i < 8; i++) vert ? run(a + i * W, 1, tc, bt, false) : run(a + i, W, tc, bt, false)
     if (at % 2 === 0) for (let c = 0; c < 2; c++) { const e = o + W * H + c * CW * CH + by * 4 * CW + bx * 4; for (let i = 0; i < 4; i++) vert ? run(e + i * CW, 1, tc, bt, true) : run(e + i, CW, tc, bt, true) }
   }
 }
 
-// --- the words (24 bits each) a page carries; fixed places, for up to 96 frames and 224 slices ---
+// --- the words (24 bits each) a page carries; fixed places, for up to 96 frames (with the still, 99 pictures) and 224 slices ---
 export const PAGE_W = 128 * 295
-export const FR0 = 16, FR1 = 112, FR2 = 209, DSP = 306, SL = 402, SLN = 224, QM = SL + 4 * SLN, CT = QM + 45, TB = CT + ((NCTX + 2) >> 1)
+export const FR0 = 16, FR1 = 116, FR2 = 217, DSP = 318, SL = 414, SLN = 224, QM = SL + 4 * SLN, CT = QM + 45, TB = CT + ((NCTX + 2) >> 1)
 /** the most coefficients and blocks of one picture (the player's points a draw) */
-export const MAXC = 40000, MAXB = 5400
-export const SLOTS = 12, LEAD = 5
-/** which of the 12 picture slots each frame lives in. Slot 0 is the key frame's for good. Frame number d of the coding order is
+export const MAXC = 20000, MAXB = 4000
+/** a part of the still may take up to PRE draws */
+export const PRE = 3
+export const SLOTS = 8, LEAD = 5
+/** which picture slot each frame lives in: the video's first frame has slot 0 for good, the others 1 to 7. Frame number d of the coding order is
  * decoded at tick d - LEAD of the loop (before it for the first few), shown at its own tick, and kept while others need it. */
 export function slotsOf(ord) {
   const n = ord.length, d = new Map(ord.map((o, i) => [o.f, i])), slot = new Map([[0, 0]]), busy = Array.from({ length: SLOTS }, () => new Uint8Array(n))
@@ -217,7 +227,7 @@ export function slotsOf(ord) {
     const from = i - LEAD; if (from > o.f) throw new Error(`frame ${o.f} is decoded too late`)
     let to = o.f; ord.forEach((u, j) => { if (j && (u.r0 === o.f || u.r1 === o.f)) to = Math.max(to, j - LEAD) })
     const ts = Array.from({ length: to - from + 1 }, (_, k) => (from + k + n) % n)
-    for (let s = 1; ; s++) { if (s === SLOTS) throw new Error('more than 12 pictures at once'); if (ts.every(t => !busy[s][t])) { ts.forEach(t => { busy[s][t] = 1 }); slot.set(o.f, s); break } }
+    for (let s = 1; ; s++) { if (s === SLOTS) throw new Error('more than 8 pictures at once'); if (ts.every(t => !busy[s][t])) { ts.forEach(t => { busy[s][t] = 1 }); slot.set(o.f, s); break } }
   })
   return slot
 }

@@ -1,9 +1,9 @@
-// sim.mjs <player.ts> <page.svg> <decoded.yuv from dec.mjs> [pictures=4]: runs the player's own code on the processor, from the page's
-// dots on, for the first pictures of the coding order, and compares each with the decoder's
+// sim.mjs <player.ts> <page.svg> <decoded.yuv from dec.mjs> [frames=4]: runs the player's own code on the processor, from the page's
+// dots on, for the still and the first video frames of the coding order, and compares each with the decoder's. Not run: what is shown
 import fs from 'node:fs'
 import * as C from './common.mjs'
-const [, , ts, page, yuv, count = '4'] = process.argv, M = +count
-const names = ['acc', 'ctl', 'Q', 'D', 'items', 'itemsW', 'coef', 'coefW', 'map', 'moves', 'rows', 'ref0', 'ref1', 'cur', 'dbV', 'dbH', 'pack', 'slots', 'slotsW']
+const [, , ts, page, yuv, count = '4'] = process.argv, M = C.PARTS + +count
+const names = ['acc', 'ctl', 'Q', 'D', 'items', 'itemsW', 'coef', 'coefW', 'map', 'moves', 'rows', 'ref0', 'ref1', 'cur', 'dbV', 'dbH', 'still', 'slots', 'slotsW']
 const tmp = `./_sim${process.pid}.ts`; fs.writeFileSync(tmp, fs.readFileSync(ts, 'utf8').replace("'claude-code/shader'", "'./shim.mjs'").replace('export default', `export { ${names} }\nexport default`))
 const sh = await import('./shim.mjs'); let m; try { m = await import(tmp) } finally { fs.unlinkSync(tmp) }
 const svg = fs.readFileSync(page, 'utf8'), text = [...svg.matchAll(/<text [^>]*>([^<]*)<\/text>/g)].map(t => [...t[1]].map(c => c.codePointAt(0) - 0x2800)), R = text.length / 3, W = text[0].length, BIT = [1, 8, 2, 16, 4, 32, 64, 128]
@@ -23,17 +23,21 @@ for (; ; f++) {
     m.itemsW.run(); if (++decodeFrames > 400) throw new Error('letters never end'); continue
   }
   if (!state(2, 0)) continue
-  const d = state(2, 1), sub = state(0, 1)
-  if (d || !sub) { if (!d) say(`letters done in ${decodeFrames} frames, most steps ${Math.max(...Array.from({ length: slices }, (_, s) => m.D.data[(8 * C.SLN + s) * 4]))}`); for (const k of ['coefW', 'map', 'moves', 'rows', 'ref0', 'ref1']) m[k].run() }
-  if (d) m.cur.run(); else { // only the block columns of this wave can change
-    const b = []; for (let ty = 0; ty < C.H; ty += C.TH) for (let tx = 0; tx < C.W; tx += C.TW) for (let j = 0; j < 2; j++) { const i = (sub >> 4) - 2 * j; if (i < 0 || i > 9) continue; const x = tx + i * 32, y = ty + j * 32; b.push([x, y, x + 32, y + 32], [x / 2, C.H + y / 2, x / 2 + 16, C.H + y / 2 + 16], [C.CW + x / 2, C.H + y / 2, C.CW + x / 2 + 16, C.H + y / 2 + 16]) }
-    m.cur.run(b); if (sub < 191) continue
-  }
-  for (const k of ['dbV', 'dbH', 'pack', 'slotsW']) m[k].run()
-  const o = C.order(words(1) & 4095, 16)[d], s = state(2, 2), sx = (s % 6) * 320, sy = Math.floor(s / 6) * 864; let bad = 0, first
-  for (let y = 0; y < 864; y++) for (let x = 0; x < C.W; x++) { const luma = y < C.H, k = luma ? y * C.W + x : C.W * C.H + (x < C.CW ? 0 : C.CW * C.CH) + (y - C.H) * C.CW + (x % C.CW); const got = Math.round(m.slots.data[((sy + y) * 1920 + sx + Math.floor(x / 3)) * 4 + (x % 3)] * 255); if (got !== want[o.f * C.FS + k]) { bad++; first ??= [x, y, got, want[o.f * C.FS + k]] } }
-  if (bad) fails++; say(`picture ${d} (tick ${o.f}, slot ${s}): ${bad} of ${C.FS} values differ${first ? `, first at ${first}` : ''}`)
-  if (++done >= M || fails > 1) break
+  const d = state(2, 1), sub = state(5, 2), key = d < C.PARTS, halve = state(5, 3), n = words(1) & 4095
+  if (key && !d && sub === -C.PRE) say(`letters done in ${decodeFrames} frames, most steps ${Math.max(...Array.from({ length: slices }, (_, s) => m.D.data[(8 * C.SLN + s) * 4]))}`)
+  if (!key || sub < 0) m.coefW.run()
+  if (!key || sub === -1) for (const k of ['map', 'moves', 'rows', 'ref0', 'ref1']) m[k].run(); else if (halve) m.moves.run()
+  if (key && !halve) { // only the blocks of this step can change
+    if (sub < 0) continue
+    const z = sub & 15, w = sub >> 4, N = !z ? 32 : z & 3 ? 8 : 16, zx = (z & 1) + (z >> 1 & 2), zy = (z >> 1 & 1) + (z >> 2 & 2), b = []
+    for (let ty = 0; ty < C.H; ty += C.TH) for (let tx = 0; tx < C.W; tx += C.TW) for (let j = 0; j < C.TH / 32; j++) { const i = w - 2 * j; if (i < 0 || i >= C.TW / 32) continue; const x = tx + i * 32 + zx * 8, y = ty + j * 32 + zy * 8, h = N / 2; b.push([x, y, x + N, y + N], [x / 2, C.H + y / 2, x / 2 + h, C.H + y / 2 + h], [C.CW + x / 2, C.H + y / 2, C.CW + x / 2 + h, C.H + y / 2 + h]) }
+    m.cur.run(b); if (sub < 16 * (C.TW / 32 + 2 * (C.TH / 32 - 1)) - 1) continue
+  } else m.cur.run()
+  for (const k of ['dbV', 'dbH', 'still', 'slotsW']) m[k].run()
+  const part = key && !halve, frame = halve ? 0 : part ? n + d : C.order(n, 16)[d - C.PARTS + 1].f, s = state(2, 2), sx = (s % 4) * 320, sy = Math.floor(s / 4) * 864; let bad = 0, first
+  for (let y = 0; y < 864; y++) for (let x = 0; x < C.W; x++) { const luma = y < C.H, k = luma ? y * C.W + x : C.W * C.H + (x < C.CW ? 0 : C.CW * C.CH) + (y - C.H) * C.CW + (x % C.CW); const got = Math.round((part ? m.still.data[(y * C.W + x) * 4 + d] : m.slots.data[((sy + y) * 1280 + sx + Math.floor(x / 3)) * 4 + (x % 3)]) * 255); if (got !== want[frame * C.FS + k]) { bad++; first ??= [x, y, got, want[frame * C.FS + k]] } }
+  if (bad) fails++; say(`${part ? `part ${d} of the still` : halve ? 'the still, halved' : `tick ${frame}, slot ${s}`}: ${bad} of ${C.FS} values differ${first ? `, first at ${first}` : ''}`)
+  if (++done > M || fails > 1) break
 }
 say(`most of its cover each draw used: ${Object.entries(sh.covered).map(([c, s]) => `${c}: ${(100 * s).toFixed(0)}%`).join(', ')}`)
 process.exit(fails ? 1 : 0)

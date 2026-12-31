@@ -1,4 +1,5 @@
-// enc.mjs <in.yuv 960x576 420p 8 bit> <out.bin> [out.yuv]  env: KB, GOP, N, LV (step multipliers by level), LAM, tables.json reuse via PRI
+// enc.mjs <in.yuv 960x576 420p 8 bit> <still.yuv, its first frame at 1920x1152> <out.bin> [out.yuv: the frames, then the still's four parts]
+// env: KB, STILL (the still's share of it), BASE and BASEV (first steps tried, still and video), GOP, N, LV (step multipliers by level), LAM, tables.json reuse via PRI
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import * as C from './common.mjs'
@@ -183,45 +184,54 @@ if (!isMainThread) {
   S = new Uint8Array(P.src); R = new Uint8Array(P.rec); const RF = new Uint8Array(P.ref)
   const small = (A, o) => { const w = W / 4, h = H / 4, a = new Uint8Array(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let s = 8; for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) s += A[o + (y * 4 + j) * W + x * 4 + i]; a[y * w + x] = s >> 4 } return a }
   parentPort.on('message', m => {
-    COST.set(m.cost); off = m.f * FS; key = m.r0 < 0; const sb = (x, y) => { step16 = C.stepAt(m.step16, m.qmap, C.sbAt(x, y)); step = step16 / 16; lam = LAMK * step * step; lamS = Math.sqrt(lam) * 0.9 }; M = new C.Map8(); ev = []; T = { res: 0, n32: 0, skip: 0 }; const heads = [], rows = []; const row = y => { rows.push(ev.length); if (m.starts.includes(y / 32)) { heads.push(ev.length); HS = C.newHist() } }
-    if (key) for (let y = 0; y < H; y += 32) for (let x = 0; x < W; x += 32) { if (!x) row(y); sb(x, y); putIntra(treeIntra(x, y, 32)) }
+    COST.set(m.cost); off = m.f * FS; key = m.r0 < 0; const sb = (x, y) => { step16 = C.stepAt(m.step16, m.qmap, C.sbOf(m.part, x, y)); step = step16 / 16; lam = LAMK * step * step; lamS = Math.sqrt(lam) * 0.9 }; M = new C.Map8(); ev = []; T = { res: 0, n32: 0, skip: 0 }; const heads = [], rows = []; const open = (x, y) => { rows.push(ev.length); if (m.starts.includes(C.sbAt(x, y))) { heads.push(ev.length); HS = C.newHist() } }
+    if (key) for (let y = 0; y < H; y += 32) for (let x = 0; x < W; x += 32) { open(x, y); sb(x, y); putIntra(treeIntra(x, y, 32)) }
     else {
       refs = [m.s0, m.s1].map(s => RF.subarray(s * C.REFSIZE, (s + 1) * C.REFSIZE)); const me = small(S, off); COARSE = [m.r0, m.r1].map(f => [me, small(R, f * FS)])
-      for (let y = 0; y < H; y += 32) for (let x = 0; x < W; x += 32) { if (!x) row(y); sb(x, y); putInter(treeInter(x, y, 32, [[coarse(0, x, y)], [coarse(1, x, y)]])) }
+      for (let y = 0; y < H; y += 32) for (let x = 0; x < W; x += 32) { open(x, y); sb(x, y); putInter(treeInter(x, y, 32, [[coarse(0, x, y)], [coarse(1, x, y)]])) }
     }
-    C.deblock(R, off, M, m.step16, key, m.qmap)
+    C.deblock(R, off, M, m.step16, key, m.qmap, m.part)
     let e = 0, ec = 0; for (let i = 0; i < W * 570; i++) { const d = S[off + i] - R[off + i]; e += d * d } for (let i = W * H; i < FS; i++) { const d = S[off + i] - R[off + i]; ec += d * d }
     if (m.slot >= 0) C.buildRef(R, off, RF.subarray(m.slot * C.REFSIZE, (m.slot + 1) * C.REFSIZE))
     parentPort.postMessage({ f: m.f, ev: Int32Array.from(ev), heads, rows, mse: e / (W * 570), msec: ec / (W * H / 2), T })
   })
 } else {
   // ================================================ the whole clip =====================================================
-  const [, , inp, outBin, outYuv] = process.argv, n = +(E.N ?? 96), gop = +(E.GOP ?? 16), budget = +(E.KB ?? (C.PAGE_W * 3 - 100) / 1000) * 8000, lv = (E.LV ?? '0.5,0.7,1.05,1.4,1.75,2.2').split(',').map(Number)
-  const file = readFileSync(inp), src = new SharedArrayBuffer(n * FS), rec = new SharedArrayBuffer(n * FS); new Uint8Array(src).set(file.subarray(0, n * FS))
+  const [, , inp, stillIn, outBin, outYuv] = process.argv, n = +(E.N ?? 96), gop = +(E.GOP ?? 16), budget = +(E.KB ?? (C.PAGE_W * 3 - 100) / 1000) * 8000, lv = (E.LV ?? '0.5,0.7,1.05,1.4,1.75,2.2').split(',').map(Number)
+  const file = readFileSync(inp), all = n + C.PARTS, src = new SharedArrayBuffer(all * FS), rec = new SharedArrayBuffer(all * FS), s8 = new Uint8Array(src), r8 = new Uint8Array(rec); s8.set(file.subarray(0, n * FS))
+  { // the still, cut into its parts
+    const b = readFileSync(stillIn), go = (w, h, di, si) => { for (let p = 0; p < C.PARTS; p++) for (let y = 0; y < h; y++) { const i = si + ((p >> 1) * h + y) * 2 * w + (p & 1) * w; s8.set(b.subarray(i, i + w), (n + p) * FS + di + y * w) } }
+    go(W, H, 0, 0); for (let c = 0; c < 2; c++) go(CW, CH, W * H + c * CW * CH, 4 * (W * H + c * CW * CH))
+  }
   const ord = C.order(n, gop), slots = new Map(); ord.filter(o => o.ref).forEach((o, i) => slots.set(o.f, i))
+  const parts = Array.from({ length: C.PARTS }, (_, p) => ({ f: n + p, level: 0, r0: -1, r1: -1, part: p })), inter = ord.slice(1).map(o => ({ ...o, part: -1 })), pics = [...parts, ...inter]
   const ref = new SharedArrayBuffer(slots.size * C.REFSIZE), pool = Array.from({ length: +(E.WORKERS ?? 14) }, () => new Worker(new URL(import.meta.url), { workerData: { env: { ...E }, src, rec, ref } }))
-  // the map: textured blocks of low contrast get smaller steps (AQ = strength, 0 off); ROI=cx,cy,rx,ry,k (0..1 of the picture) multiplies the step by k inside
-  const AQ = +(E.AQ ?? 0), s8 = new Uint8Array(src), lum = new Float64Array(C.NSB)
-  for (const f of [0, n >> 2, n >> 1, (3 * n) >> 2]) for (let k = 0; k < C.NSB; k++) { const x0 = (k % (W / 32)) * 32, y0 = Math.floor(k / (W / 32)) * 32; for (let b = 0; b < 16; b++) { let a = 0, q = 0; for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) { const v = s8[f * FS + (y0 + (b >> 2) * 8 + j) * W + x0 + (b & 3) * 8 + i]; a += v; q += v * v } lum[k] += Math.log2((q - a * a / 64) / 64 + 1) / 64 } }
-  const tex = [...lum].filter(v => v > 1.2), mid = tex.reduce((a, b) => a + b, 0) / Math.max(1, tex.length)
-  const qmap = Uint8Array.from(lum, (v, k) => { let m = v > 1.2 ? 2 ** (AQ * (v - mid)) : 1; if (E.ROI) { const [cx, cy, rx, ry, kk] = E.ROI.split(',').map(Number), x = ((k % (W / 32)) * 32 + 16) / W, y = (Math.floor(k / (W / 32)) * 32 + 16) / 570; if (Math.hypot((x - cx) / rx, (y - cy) / ry) <= 1) m = Math.min(m, kk) } let b = 0; C.QK.forEach((q, i) => { if (Math.abs(Math.log2(q / 16 / m)) < Math.abs(Math.log2(C.QK[b] / 16 / m))) b = i }); return b })
-  if (E.VERBOSE) for (let y = 0; y < H / 32; y++) console.log(Array.from(qmap.subarray(y * W / 32, (y + 1) * W / 32)).join(''))
+  // the map: ROI=cx,cy,rx,ry,k (0..1 of the picture) multiplies the step by k inside
+  const qmap = Uint8Array.from({ length: C.NSB }, (_, k) => { let m = 1; if (E.ROI) { const [cx, cy, rx, ry, kk] = E.ROI.split(',').map(Number), x = ((k % (W / 32)) * 32 + 16) / W, y = (Math.floor(k / (W / 32)) * 32 + 16) / 570; if (Math.hypot((x - cx) / rx, (y - cy) / ry) <= 1) m = kk } let b = 0; C.QK.forEach((q, i) => { if (Math.abs(Math.log2(q / 16 / m)) < Math.abs(Math.log2(C.QK[b] / 16 / m))) b = i }); return b })
   const costs = new Float32Array(C.NCTX * 16).fill(4); const pri = E.PRI ?? 'prior.json'
   if (existsSync(pri)) { const p = JSON.parse(readFileSync(pri, 'utf8')); if (p.length === costs.length) costs.set(p) }
-  // slices: whole block rows, decoded side by side; about SLICE letters each, by the rows' letters in the pass before
-  const starts = new Map(ord.map(o => [o.f, o.r0 < 0 ? Array.from({ length: H / 32 }, (_, i) => i) : [0]])), SLICE = +(E.SLICE ?? 2600)
-  function cut(res) { for (const o of ord) { if (o.r0 < 0) continue; const { ev, rows } = res.get(o.f), per = rows.map((a, i) => { let k = 0; for (let j = a; j < (rows[i + 1] ?? ev.length); j++) if (ev[j] < 0) j++; else k++; return k }), tot = per.reduce((a, b) => a + b, 0), want = Math.ceil(tot / SLICE), s = [0]; let acc = 0; per.forEach((k, i) => { if (i && s.length < want && acc >= tot * s.length / want) s.push(i); acc += k }); starts.set(o.f, s) } }
-  function pass(base) {
+  // slices: runs of 32 x 32 blocks, decoded side by side; about SLICE letters each, by the blocks' letters in the pass before
+  const starts = new Map(pics.map(o => [o.f, o.part < 0 ? [0] : Array.from({ length: 20 }, (_, i) => i * 27)]))
+  let settled = false // the still keeps its last coding
+  const lettersIn = (ev, a, b) => { let k = 0; for (let j = a; j < b; j++) if (ev[j] < 0) j++; else k++; return k }
+  function cut(res) {
+    for (let size = +(E.SLICE ?? 2300); ; size *= 1.02) {
+      for (const o of settled ? inter : pics) { const { per } = res.get(o.f), tot = per.reduce((a, b) => a + b, 0), want = Math.ceil(tot / size), s = [0]; let acc = 0; per.forEach((k, i) => { if (i && s.length < want && acc >= tot * s.length / want) s.push(i); acc += k }); starts.set(o.f, s) }
+      if ([...starts.values()].flat().length <= C.SLN) return
+    }
+  }
+  /** codes the pictures of a list whose references are there or in it */
+  function pass(list, base, res) {
     return new Promise((ok, no) => {
-      const res = new Map(), left = new Set(ord), idle = [...pool]
-      const kick = () => { for (const o of left) { if (!idle.length) return; if ((o.r0 < 0 || res.has(o.r0)) && (o.r1 < 0 || res.has(o.r1))) { left.delete(o); const w = idle.pop(); w.removeAllListeners(); w.on('error', no); w.once('message', m => { res.set(o.f, m); idle.push(w); if (res.size === n) ok(res); else kick() }); w.postMessage({ ...o, qmap, starts: starts.get(o.f), cost: costs, step16: Math.max(16, Math.round(base * lv[o.level] * 16)), slot: slots.get(o.f) ?? -1, s0: slots.get(o.r0), s1: slots.get(o.r1) }) } } }
+      const left = new Set(list), idle = [...pool], has = r => r <= 0 || res.has(r); let todo = list.length
+      const kick = () => { for (const o of left) { if (!idle.length) return; if (has(o.r0) && has(o.r1)) { left.delete(o); const w = idle.pop(); w.removeAllListeners(); w.on('error', no); w.once('message', m => { m.per = m.rows.map((a, i) => lettersIn(m.ev, a, m.rows[i + 1] ?? m.ev.length)); res.set(o.f, m); idle.push(w); if (!--todo) ok(); else kick() }); w.postMessage({ ...o, qmap, starts: starts.get(o.f), cost: costs, step16: Math.max(16, Math.round(base * lv[o.level] * 16)), slot: slots.get(o.f) ?? -1, s0: slots.get(o.r0), s1: slots.get(o.r1) }) } } }
       kick()
     })
   }
-  function tables(res) { // static tables from the letters used; -> bits including the tables
+  function tables(res) { // static tables from the letters used; -> bits including the tables, and the still's share of them
     const cnt = new Float64Array(C.NCTX * 16); let rawBits = 0
     for (const { ev } of res.values()) for (let i = 0; i < ev.length; i++) if (ev[i] < 0) { rawBits -= ev[i]; i++ } else cnt[ev[i]]++
-    let bits = rawBits, tb = 0; const cdfs = [], grp = {}
+    let bits = rawBits, tb = 0; const cdfs = []
     for (let c = 0; c < C.NCTX; c++) {
       const q0 = cnt.slice(c * 16, c * 16 + 16), tot = q0.reduce((a, b) => a + b, 0); let last = 15; while (last > 0 && !q0[last]) last--
       const q = Array.from(q0, x => (x ? Math.max(1, Math.round((x / tot) * 256)) : 0)); if (!tot) q[0] = 256
@@ -229,29 +239,34 @@ if (!isMainThread) {
       const cdf = [0]; for (let s = 0; s < 16; s++) cdf.push(cdf[s] + q[s]); cdfs.push({ cdf, last }); tb += 4 + 8 * last
       for (let s = 0; s < 16; s++) { const b = q[s] ? -Math.log2(q[s] / 256) : 12; bits += q0[s] * (q0[s] ? b : 0); costs[c * 16 + s] = tot ? -Math.log2((q0[s] + 0.3) / (tot + 5)) : 4 }
     }
-    return { bits: bits + tb + C.TB * 24 + [...starts.values()].flat().length * 8, tb, rawBits, cdfs }
+    const size = o => { const { ev } = res.get(o.f); let b = 0; for (let i = 0; i < ev.length; i++) if (ev[i] < 0) { b -= ev[i]; i++ } else { const q = cdfs[ev[i] >> 4].cdf, s = ev[i] & 15; b -= Math.log2((q[s + 1] - q[s]) / 256) } return b }
+    return { bits: bits + tb + C.TB * 24 + [...starts.values()].flat().length * 8, still: parts.reduce((a, o) => a + size(o), 0), tb, rawBits, cdfs, size }
   }
-  const t0 = Date.now(); let base = +(E.BASE ?? 9), res, tab, hist = []
-  const tries = +(E.TRIES ?? 5)
+  const t0 = Date.now(), forStill = budget * +(E.STILL ?? 0.69); let base = +(E.BASE ?? 40), baseV = +(E.BASEV ?? 30), res = new Map(), tab
+  const tries = +(E.TRIES ?? 6)
   for (let i = 0; i < tries; i++) {
-    res = await pass(base); tab = tables(res); hist.push([base, tab.bits])
-    if (E.VERBOSE) console.log(`  base ${base.toFixed(3)} -> ${(tab.bits / 8000).toFixed(1)} KB, ${((Date.now() - t0) / 1000).toFixed(0)} s`)
-    if (i > 0 && tab.bits <= budget && tab.bits > budget * 0.99) break
-    if (i < tries - 1) cut(res); if (i < tries - 1) base *= (tab.bits / (budget * 0.994)) ** 1.1
+    if (!settled) { await pass(parts, base, res); C.halve(r8, n * FS, 0); C.buildRef(r8, 0, new Uint8Array(ref).subarray(slots.get(0) * C.REFSIZE, (slots.get(0) + 1) * C.REFSIZE)) }
+    for (const o of inter) res.delete(o.f)
+    await pass(inter, baseV, res); tab = tables(res)
+    if (E.VERBOSE) console.log(`  steps ${base.toFixed(2)}, ${baseV.toFixed(2)} -> ${(tab.bits / 8000).toFixed(1)} KB, the still ${(tab.still / 8000).toFixed(1)}, ${((Date.now() - t0) / 1000).toFixed(0)} s`)
+    if (i > 1 && tab.bits <= budget && tab.bits > budget * 0.985) break
+    if (i === tries - 1) break
+    const video = tab.bits - tab.still, off = tab.still / forStill; if (i > 0 && Math.abs(off - 1) < 0.02) settled = true; else base *= off ** 1.1; cut(res)
+    baseV *= (video / (budget * 0.993 - (settled ? tab.still : forStill))) ** 0.75
   }
   for (const w of pool) w.terminate()
   writeFileSync(E.PRIOUT ?? pri, JSON.stringify(Array.from(costs)))
-  const by = {}; let mse = 0, msec = 0, let_ = 0, mx = 0
-  for (const o of ord) { const r = res.get(o.f), L = (by[o.level] ??= { n: 0, b: 0, m: 0, skip: 0 }); let b = 0, k = 0; for (let i = 0; i < r.ev.length; i++) if (r.ev[i] < 0) { b -= r.ev[i]; i++ } else { k++; const c = r.ev[i] >> 4, s = r.ev[i] & 15, q = tab.cdfs[c].cdf; b -= Math.log2((q[s + 1] - q[s]) / 256) } let_ += k; if (o.level) mx = Math.max(mx, k); L.n++; L.b += b; L.m += r.mse; L.skip += r.T.skip / (W * H); mse += r.mse; msec += r.msec }
-  const db = m => (10 * Math.log10(65025 / m)).toFixed(2)
-  console.log(`${E.TAG ?? 'run'}: ${(tab.bits / 8000).toFixed(1)} KB (tables ${(tab.tb / 8000).toFixed(1)}, raw ${(tab.rawBits / 8000).toFixed(1)}) base ${base.toFixed(2)} | Y ${db(mse / n)} C ${db(msec / n)} at 960 | letters ${let_}, most in an inter frame ${mx}, ${[...starts.values()].flat().length} slices | ${((Date.now() - t0) / 1000).toFixed(0)} s`)
-  if (!E.QUIET) for (const l in by) console.log(`   level ${l}: ${by[l].n} frames, ${(by[l].b / 8000 / by[l].n).toFixed(2)} KB each, ${db(by[l].m / by[l].n)} dB, skip ${(100 * by[l].skip / by[l].n).toFixed(0)}%`)
-  if (outYuv) writeFileSync(outYuv, new Uint8Array(rec))
+  const by = {}; let let_ = 0, mx = 0
+  for (const o of pics) { const r = res.get(o.f), L = (by[o.level] ??= { n: 0, b: 0, m: 0, skip: 0 }), k = lettersIn(r.ev, 0, r.ev.length); let_ += k; if (o.level) mx = Math.max(mx, k); L.n++; L.b += tab.size(o); L.m += r.mse; L.skip += r.T.skip / (W * H) }
+  const db = m => (10 * Math.log10(65025 / m)).toFixed(2), video = inter.reduce((a, o) => a + res.get(o.f).mse, 0) / inter.length
+  console.log(`${E.TAG ?? 'run'}: ${(tab.bits / 8000).toFixed(1)} KB (the still ${(tab.still / 8000).toFixed(1)}, tables ${(tab.tb / 8000).toFixed(1)}) steps ${base.toFixed(2)}, ${baseV.toFixed(2)} | luma: still ${db(by[0].m / by[0].n)}, video at 960 ${db(video)} | letters ${let_}, most in a video frame ${mx}, ${[...starts.values()].flat().length} slices | ${((Date.now() - t0) / 1000).toFixed(0)} s`)
+  if (!E.QUIET) for (const l in by) console.log(`   level ${l}: ${by[l].n} pictures, ${(by[l].b / 8000 / by[l].n).toFixed(2)} KB each, ${db(by[l].m / by[l].n)} dB, skip ${(100 * by[l].skip / by[l].n).toFixed(0)}%`)
+  if (outYuv) writeFileSync(outYuv, r8)
   if (tab.bits <= budget) {
-    const words = makeWords({ n, ord, res, tab, qmap, starts, steps: ord.map(o => Math.max(16, Math.round(base * lv[o.level] * 16))) })
+    const words = makeWords({ n, ord, pics, res, tab, qmap, starts, steps: pics.map(o => Math.max(16, Math.round((o.part < 0 ? baseV : base) * lv[o.level] * 16))) })
     writeFileSync(outBin, Buffer.from(words.flatMap(w => [w >> 16, w >> 8 & 255, w & 255])))
-    const r8 = new Uint8Array(rec); let sum = [0, 0, 0]; for (let i = 0; i < W * 570; i++) sum[0] += r8[i]; for (let c = 0; c < 2; c++) for (let i = 0; i < CW * 285; i++) sum[c + 1] += r8[W * H + c * CW * CH + i]
+    let sum = [0, 0, 0]; for (let i = 0; i < W * 570; i++) sum[0] += r8[i]; for (let c = 0; c < 2; c++) for (let i = 0; i < CW * 285; i++) sum[c + 1] += r8[W * H + c * CW * CH + i]
     const [y, u, v] = [(sum[0] / (W * 570) - 16) * 1.16438, sum[1] / (CW * 285) - 128, sum[2] / (CW * 285) - 128], hex = v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')
     writeFileSync(outBin.replace(/\.bin$/, '') + '-video.svg', pageSvg(words, `#${hex(y + 1.79274 * v)}${hex(y - 0.21325 * u - 0.53291 * v)}${hex(y + 2.1124 * u)}`))
-  } else console.log('   over the page: nothing written; raise BASE or TRIES')
+  } else console.log('   over the page: nothing written; raise BASE, BASEV or TRIES')
 }

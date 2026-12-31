@@ -20,6 +20,8 @@ export function buffer({ size: [w, h], float }, fn) {
   return {
     w, h, fn, put: (x, y, v) => put(front, (y * w + x) * 4, v), clear: () => front.fill(0), get data() { return front },
     at(c) { const x = clamp(Math.floor(c.x), 0, w - 1), y = clamp(Math.floor(c.y), 0, h - 1), i = (y * w + x) * 4; return new V(front[i], front[i + 1], front[i + 2], front[i + 3]) },
+    /** straight lines between texel centers, clamped to the edge */
+    sample(uv) { const x = uv.x * w - 0.5, y = uv.y * h - 0.5, i = Math.floor(x), j = Math.floor(y), a = x - i, b = y - j, t = [[i, j], [i + 1, j], [i, j + 1], [i + 1, j + 1]].map(([p, q]) => this.at({ x: p, y: q })), g = l => (t[0][l] * (1 - a) + t[1][l] * a) * (1 - b) + (t[2][l] * (1 - a) + t[3][l] * a) * b; return new V(g('x'), g('y'), g('z'), g('w')) },
     /** boxes [x0, y0, x1, y1]: the cells whose value can change; the rest keep theirs */
     run(boxes = [[0, 0, w, h]]) { back.set(front); const q = { cell: { x: 0, y: 0 } }; for (const [x0, y0, x1, y1] of boxes) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { q.cell.x = x; q.cell.y = y; put(back, (y * w + x) * 4, fn(q)) } ;[front, back] = [back, front] },
   }

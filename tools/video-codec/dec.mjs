@@ -1,19 +1,20 @@
-// dec.mjs <in.bin> <out.yuv> [encoder.yuv]: decodes from a page's words alone; with a third argument, counts the values that differ
+// dec.mjs <in.bin> <out.yuv: the frames, then the still's four parts> [encoder.yuv]: decodes from a page's words alone; with a third argument, counts the values that differ
 import { readFileSync, writeFileSync } from 'node:fs'
 import * as C from './common.mjs'
 const { W, H, CW, CH, FS, BASE, EXT, PB, RB, KB, LG, ZZ, TPZ } = C
-const F = readFileSync(process.argv[2]), w = Array.from({ length: F.length / 3 }, (_, i) => F.readUIntBE(i * 3, 3)); if (w[0] !== 0x505256) throw new Error('not a video page')
+const F = readFileSync(process.argv[2]), w = Array.from({ length: F.length / 3 }, (_, i) => F.readUIntBE(i * 3, 3)); if (w[0] !== 0x505257) throw new Error('not a video page')
 const n = w[1] & 4095, ns = w[1] >> 12, tOff = c => w[C.CT + (c >> 1)] >> (c & 1 ? 0 : 12) & 4095, tByte = i => w[C.TB + Math.floor(i / 3)] >> (8 * (2 - (i % 3))) & 255
 const cdfs = Array.from({ length: C.NCTX }, (_, c) => [0, ...Array.from({ length: tOff(c + 1) - tOff(c) }, (_, i) => tByte(tOff(c) + i))])
-const qmap = Array.from({ length: C.NSB }, (_, i) => w[C.QM + Math.floor(i / 12)] >> (2 * (i % 12)) & 3), out = Buffer.alloc(n * FS)
+const qmap = Array.from({ length: C.NSB }, (_, i) => w[C.QM + Math.floor(i / 12)] >> (2 * (i % 12)) & 3), out = Buffer.alloc((n + C.PARTS) * FS)
 const slots = Array.from({ length: C.SLOTS }, () => new Uint8Array(FS)), shown = Array.from({ length: n }, (_, f) => w[C.DSP + f]), cq = new Int32Array(1024), buf = new Uint8Array(1024)
 let items = 0, blocks = 0
 function decode(d) {
-  const h = w[C.FR0 + d], R = new Uint8Array(FS), key = d === 0, t = key ? 0 : 1, frameStep = h & 4095, M = new C.Map8()
+  const h = w[C.FR0 + d], R = new Uint8Array(FS), key = d < C.PARTS, part = key ? d : -1, t = key ? 0 : 1, frameStep = h & 4095, M = new C.Map8()
   const refs = key ? [] : [h >> 16 & 15, h >> 12 & 15].map(s => { const q = new Uint8Array(C.REFSIZE); C.buildRef(slots[s], 0, q); return q }), PO = [[0, W], [W * H, CW], [W * H + CW * CH, CW]]
   if (w[C.FR1 + d] !== items || w[C.FR2 + d] !== blocks) throw new Error('item count')
   for (let s = 0; s < ns; s++) {
     const a = w[C.SL + 4 * s]; if (a >> 10 !== d) continue
+    const from = a & 1023, next = s + 1 < ns ? w[C.SL + 4 * s + 4] : -1, to = next >> 10 === d ? next & 1023 : C.NSB
     let bit = w[2] * 24 + w[C.SL + 4 * s + 1], step16; const bits = k => { let v = 0; for (; k--; bit++) v = v * 2 + (w[Math.floor(bit / 24)] >> (23 - (bit % 24)) & 1); return v }
     if (w[C.SL + 4 * s + 2] !== items || w[C.SL + 4 * s + 3] !== blocks) throw new Error('slice items')
     let V = bits(24), Rg = 0xffffff, hist = C.newHist()
@@ -37,12 +38,14 @@ function decode(d) {
       M.set(x, y, N, b); hist = C.push(hist, b)
     }
     const tree = (x, y, N) => { if (N > 8 && letter(C.C_PART + ((key ? 0 : 2) + LG[N] - 2) * 3 + C.cnt(hist, q => q.lg < LG[N]))) { const hf = N >> 1; for (let i = 0; i < 4; i++) tree(x + (i & 1) * hf, y + (i >> 1) * hf, hf) } else leaf(x, y, N) }
-    for (let y = (a >> 5 & 31) * 32; y < (a & 31) * 32; y += 32) for (let x = 0; x < W; x += 32) { step16 = C.stepAt(frameStep, qmap, C.sbAt(x, y)); tree(x, y, 32) }
+    for (let k = from; k < to; k++) { const x = (k % (W / 32)) * 32, y = Math.floor(k / (W / 32)) * 32; step16 = C.stepAt(frameStep, qmap, C.sbOf(part, x, y)); tree(x, y, 32) }
   }
-  C.deblock(R, 0, M, frameStep, key, qmap); slots[h >> 20] = R
+  C.deblock(R, 0, M, frameStep, key, qmap, part); if (key) return R; slots[h >> 20] = R
 }
-// as the player does: the key, then each tick t shows its slot after decoding up to frame number t + LEAD
-decode(0); for (let t = 0, d = 1; t < n; t++) { for (; d < n && d <= t + C.LEAD; d++) decode(d); slots[shown[t]].forEach((v, i) => { out[t * FS + i] = v }) }
+// as the player does: the still, its half as the first frame, then each tick t shows its slot after decoding up to frame number t + LEAD
+for (let p = 0; p < C.PARTS; p++) out.set(decode(p), (n + p) * FS)
+C.halve(out, n * FS, 0); slots[0] = new Uint8Array(out.subarray(0, FS))
+for (let t = 0, d = 1; t < n; t++) { for (; d < n && d <= t + C.LEAD; d++) decode(C.PARTS - 1 + d); slots[shown[t]].forEach((v, i) => { out[t * FS + i] = v }) }
 writeFileSync(process.argv[3], out); let msg = `decoded ${n} frames, ${items} coefficients, ${blocks} blocks`
 if (process.argv[4]) { const e = readFileSync(process.argv[4]); let bad = 0; for (let i = 0; i < out.length; i++) if (out[i] !== e[i]) bad++; msg += `; ${bad} of ${out.length} values differ from the encoder` }
 console.log(msg)
