@@ -368,9 +368,9 @@ const ctl: Buffer = buffer({ size: [64, 40], float: 32, filter: 'nearest' }, q =
   const s = next()
   if (q.cell.x < 0.5) return s
   if (q.cell.x > 6.5) {
-    // for the progress strip
+    // for the progress strip: between two leaves it keeps its place, or it would blink
     const seen = D.at(inD(${FE}))
-    return vec4(ctl.at(vec2(1, 31)).y / WORDS, s.x < 0.5 ? (seen.y > 0.5 ? (seen.x * ${PER}) / WORDS : 0) : s.x < 1.5 ? 1 - ctl.at(vec2(4, 31)).y / ${C.SLN} : s.y / ${LAST}, 0, 1)
+    return vec4(ctl.at(vec2(1, 31)).y / WORDS, s.x < 0.5 ? (seen.y > 0.5 ? (seen.x * ${PER}) / WORDS : ctl.at(vec2(7, 31)).y) : s.x < 1.5 ? 1 - ctl.at(vec2(4, 31)).y / ${C.SLN} : s.y / ${LAST}, 0, 1)
   }
   const N = max(frames(), 2)
   const still = s.x < 2.5

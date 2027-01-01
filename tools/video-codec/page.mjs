@@ -11,7 +11,7 @@ export const COLS = 48, VIEW = 18, AROWS = 30, PER = (3 * COLS - 2) / 2, DROWS =
 // window down. Under 22 the letters are too alike. A window too narrow for the leaf gets taller letters instead, one too low wider ones
 export const LETTER = 20, CANVAS = 1428840
 // Before the first leaf the app compiles the player and enlarges its canvas in steps, for about 2 s: the letters must be learnt after that
-export const WAIT = 2.4, FIRST = 0.5, TURN = 0.27, LAG = 0.034, CYCLES = 8 // seconds before the first leaf, for each leaf with the alphabet, for each of the others; from one colour of it to the next; times through
+export const WAIT = 2.4, FIRST = 0.5, TURN = 0.27, LAG = 0.034, CYCLES = 16 // seconds before the first leaf, for each leaf with the alphabet, for each of the others; from one colour of it to the next; times through
 const SHIFTS = [['.1', '.1'], ['-.12', '-.05'], ['.03', '-.13'], ['-.06', '.15'], ['.2', '-.2'], ['-.2', '.15'], ['0', '0'], ['.15', '-.05']] // each time through a little elsewhere, so a letter that is drawn unluckily once is drawn otherwise the next time
 const MARK = 0x42524c, SOLID = 0x3013, BLANK = 0x3000
 export const ALPHABET = String.fromCodePoint(...JSON.parse(fs.readFileSync(new URL('./alphabet.json', import.meta.url))).code.flat())
@@ -59,9 +59,9 @@ export function pageSvg(words, colour) {
     `#w{--s:calc(${+(LETTER / 10).toFixed(4)}*max(1,sqrt(100vw/1px*(100vh/1px)/${CANVAS})));--x:min(var(--s)*max(1,var(--s)*${H + 10}px/100vh),100vw/${W + 10}px);scale:var(--x) min(var(--s)*var(--s)/var(--x),100vh/${H + 10}px)}` +
     `text{font:10px 'Microsoft YaHei';white-space:pre;text-spacing-trim:space-all;font-kerning:none;text-rendering:geometricPrecision;mix-blend-mode:screen;fill:#9c0000}text:nth-child(3n+2){fill:#005a00}text:nth-child(3n),#c text{fill:#00f}` +
     `@keyframes a{0%{visibility:visible;display:inline}${pc(FIRST)},to{visibility:hidden;display:none}}@keyframes b{0%{visibility:visible;display:inline}${pc(TURN)},to{visibility:hidden;display:none}}@keyframes c{0%,to{fill:#000;visibility:visible}}` +
-    `@keyframes d{${SHIFTS.map(([x, y], i) => `${+(100 * i / CYCLES).toFixed(1)}%{translate:${x}px ${y}px}`).join('')}}` +
+    `@keyframes d{${SHIFTS.map(([x, y], i) => `${+(100 * i / SHIFTS.length).toFixed(1)}%{translate:${x}px ${y}px}`).join('')}}` +
     `g{visibility:hidden}#v>g{animation:a ${s(all)} calc(${s(FIRST)}*sibling-index() + ${s(WAIT - FIRST - all)}) steps(1) ${CYCLES + 1} forwards}#v>text{animation:b ${s(all)} ${after(0)} steps(1) ${CYCLES + 1} forwards}#v>text:nth-child(3n+2){animation-delay:${after(1)}}#v>text:nth-child(3n){animation-delay:${after(2)}}` +
-    `#v{animation:d ${s(all * CYCLES)} ${s(WAIT)} steps(1)}rect{fill:${colour};animation:c ${s(WAIT + all * CYCLES)}}g #c{animation:c ${s(WAIT + all * CYCLES)}}</style><rect width="100%" height="100%"/><g id="w">` +
+    `#v{animation:d ${s(all * SHIFTS.length)} ${s(WAIT)} steps(1) ${CYCLES / SHIFTS.length}}rect{fill:${colour};animation:c ${s(WAIT + all * CYCLES)}}g #c{animation:c ${s(WAIT + all * CYCLES)}}</style><rect width="100%" height="100%"/><g id="w">` +
     `<path id="p" fill="none" d="${line(0, W, VIEW)}"/><path id="q" fill="none" d="${line(W, 10, VIEW)}M0 ${H + 8.6}h${W}"/><g id="v">`
   leaves.forEach((q, k) => { const t = [0, 1, 2].map(l => `<text><textPath href="#p">${q.map(r => r[l].map(glyph).join('')).join('')}</textPath></text>`).join(''); svg += k < whole ? `<g>${t}</g>${k === whole - 1 ? '<g/>'.repeat(3 - whole) : ''}` : t })
   svg += `<g id="c"><text><textPath href="#q">${sign.repeat(VIEW + COLS)}</textPath></text></g>`

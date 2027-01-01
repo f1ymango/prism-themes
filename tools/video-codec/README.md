@@ -40,9 +40,12 @@ turns: 48 x 18 larger letters at a time, three colours on top of each other, eac
   second and keeps the earlier look's letter where that was nearer, so one row may need both.
 - A fixed column and a fixed row of solid signs show how rounding to whole pixels has moved each row and column.
 - Every row carries its number and a 12 bit check. A row with a letter read wrong writes nothing and gets another chance the next time through, a few
-  hundredths of a unit elsewhere. A checksum over all words ends the reading. Eight times through, then the page rests.
+  hundredths of a unit elsewhere. A checksum over all words ends the reading. Sixteen times through, then the page rests.
 - `alphabet.json` was picked from 28,726 characters by measurement: 27 drawings of each, in 9 window shapes with the canvas 1.03 to 1.5 times the page, then 4,096 that
-  stay apart: none of 221,184 comparisons mistakes one for another. Letters that reach out of their cell are left out: they spoil the cell above.
+  stay apart. Letters that reach out of their cell are left out: they spoil the cell above. That measurement shuffles places, while a page teaches each group's leader in one
+  fixed place, and some letters then fell to the wrong group in every round: M4A1's page made all its rounds in the app and never became whole. So the letters were measured
+  again on pages of random words, and 922 with too small a gap were replaced. In a window of 1707 x 913 at 1.41 times, 7 of the 8 shifts then had no mistake in 60,912
+  letters and one had 5; before, a round of M4A1's page had 34 to 40 in 119,000.
 - One point of the shader's `size` is one pixel of the page as the app draws it: a window of more than 1,428,840 pixels is given scaled down to that. A letter has 20 such
   pixels in every window, so the page takes only the upper left part of a big one. The app then enlarges the drawing to its canvas, which grows up to 1.5 times in the first
   2 s. So the first leaf comes after 2.4 s, and a letter is looked at in 32 x 32 places.
@@ -79,11 +82,11 @@ All 30 drawings a second of one loop at 1920 x 1140, against the 60 fps clip at 
 
 At 12 pictures a second, against the clip at 12 fps, VMAF of the three players: Zhuang 65.6, 70.0, 75.4; M4A1 55.8, 69.2, 75.2.
 The app's budget lets this player draw at sharpness 1.03, the one before at 1.07, the first one at 1.23. The scores above are at full size and leave this out.
-The start takes longer: about 12 s to compile, up to 10 s more until the app starts the player on the page, 26 to 46 s to read it and 17 s to decode the letters and
-the still. Until then the window shows one plain colour. Windows of 1280 x 720 and 960 x 1000 had not finished reading after 50 s.
+The start takes longer: about 12 s to compile, up to 10 s more until the app starts the player on the page, 16 s to read it and 19 s to decode the letters and
+the still. Until then the window shows one plain colour. The page is read in one round in windows of 1707 x 913, 1280 x 720 and 960 x 1000, also with 12 ms of other work
+in each of the app's frames.
 
-The first two versions of the turning page never got past the plain colour inside the app. This one plays Zhuang there, on an RTX 5070.
-M4A1 has not yet: its start did not finish, for a reason not known so far, though the same page reads whole in the copy of the app's loop.
+The first two versions of the turning page never got past the plain colour inside the app. This one plays there, on an RTX 5070: Zhuang with the first alphabet, M4A1 only since the weak letters were replaced.
 
 How much of the fine detail is left, as the contrast of the two finest of four bands (16 x 16 cosine waves) against the clip:
 | Clip | Prism's HD key frame, unmoved | This page's still | Drawn, first picture | Drawn, later pictures |
