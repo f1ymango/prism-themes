@@ -4,14 +4,14 @@ A moving wallpaper as real video: an 8 second loop (up to 96 frames, 960 x 570, 
 (1920 x 1140) in one Svg page of 131,072 characters or fewer, decoded by a shader. The player shows the video with the still's fine
 detail moved along with it, and draws the pictures between two ticks itself, so 12 fps moves like 30. Nothing in the plugin uses it yet.
 
-The player runs in Claude Desktop on a fast GPU (tried on an RTX 5070 from a separate trial mod). On the same card in WebGL 2, every
+The player before this one ran in Claude Desktop on a fast GPU (an RTX 5070, from a separate trial mod). On the same card in WebGL 2, every
 picture of two loops equals the decoder's.
 
 Clips, pages and pictures go in `work/`, which git ignores: never commit files made from a wallpaper.
 
 ## Files
 - `common.mjs` the integer steps shared by the encoder and the decoder, and the places of the words in a page
-- `enc.mjs` encoder; `stream.mjs` range coder and page words; `page.mjs` the Braille page (395 x 104 glyphs, 40,960 words)
+- `enc.mjs` encoder; `stream.mjs` range coder and page words; `page.mjs` the page as a book of letters (57,088 words of 24 bits); `alphabet.json` its 4,096 letters
 - `dec.mjs` decodes from the words alone; `make-player.mjs` writes the shader; `sim.mjs` and `shim.mjs` run the shader's code on the processor and compare it with `dec.mjs`
 - `loop.mjs` finds the best loop cut; `score.mjs`, `up.sh`, `judge.sh`, `sweep.sh` measure
 
@@ -28,6 +28,31 @@ livelier M4A1). `ROI=cx,cy,rx,ry,k` multiplies the step by k inside an ellipse (
 `BASEV` are the first steps tried for the still and the video; nothing is written while the result is over the page.
 The scoring scripts want the source at 1280 x 760 as `work/m4.yuv`, or `REFV=<name>`.
 
+## The page: a book of letters
+The app draws a page that contains a style animation again and again and hands each drawing to the shader. The first players read one drawing, so
+all words had to be visible at once, and only simple signs (Braille, 8 bits a character) could be told apart at that size. Now the page
+turns: 48 x 18 larger letters at a time, three colours on top of each other, each letter one of 4,096 (12 bits). 171 KB in the same 131,072 characters, against 123 KB.
+- What people see is unchanged: the app holds the visible copy still, without its animations, and there the page is one plain colour.
+- The letters are Chinese characters and signs of Microsoft YaHei that take three bytes, or one character of the limit. A page therefore needs that font, so for now Windows.
+- The player is told no shapes. The first rows show all 4,096 letters in order; the player keeps 24 numbers for each (the slowest waves of its 8 x 8 boxes)
+  as the letter looks here, at this size, on this card. It learns them again each time through.
+- Telling a letter: the nearest of 64 group leaders, then the nearest of the letters in the two nearest groups. Every other look takes the third group instead of the
+  second and keeps the earlier look's letter where that was nearer, so one row may need both.
+- A fixed column and a fixed row of solid signs show how rounding to whole pixels has moved each row and column.
+- Every row carries its number and a 12 bit check. A row with a letter read wrong writes nothing and gets another chance the next time through, a few
+  hundredths of a unit elsewhere. A checksum over all words ends the reading. Eight times through, then the page rests.
+- `alphabet.json` was picked from 28,726 characters by measurement: 27 drawings of each, in 9 window shapes with the canvas 1.03 to 1.5 times the page, then 4,096 that
+  stay apart: none of 221,184 comparisons mistakes one for another. Letters that reach out of their cell are left out: they spoil the cell above.
+- One point of the shader's `size` is one pixel of the page as the app draws it: a window of more than 1,428,840 pixels is given scaled down to that. A letter has 20 such
+  pixels in every window, so the page takes only the upper left part of a big one. The app then enlarges the drawing to its canvas, which grows up to 1.5 times in the first
+  2 s. So the first leaf comes after 2.4 s, and a letter is looked at in 32 x 32 places.
+- Only the leaf on show may exist (`display`, not just `visibility`). The app counts pauses over 40 ms and stops drawing for good at a total of 1,500 ms. It draws the page at
+  whole pixels, but also keeps it in the window, unseen, where its size can be a part of a pixel off: 2560 at 150 % is 1706.67. Each change between the two lays out all
+  the text there is: 95 ms a leaf for the whole book, which was stopped after 2 s, and no pause over 40 ms with one leaf. Test with such a window size.
+- The browser also keeps only about 2 MB of finished letter shapes: 4,096 of 21.3 pixels fit, of 21.6 do not, and are then made again for each drawing.
+- Each colour turns a drawing after the last one. A row in mid-turn fails its check. `text-spacing-trim: space-all` keeps brackets at full width.
+- Compiling the player also makes the window pause, up to 1,060 of the 1,500 ms by itself. Show the player over a plain still Svg first, then the page.
+
 ## Design
 - The still is coded as four pictures of the video's size, so the video's own passes decode it. It lives in one texture, a quarter a colour
   lane, and the card's filter reads between its pixels. Made half as large, it is the video's first frame, which then costs nothing.
@@ -41,19 +66,32 @@ The scoring scripts want the source at 1280 x 760 as `work/m4.yuv`, or `REFV=<na
   of the block above. A block can also be predicted from the loop's first picture, the sharpest one there is.
 - Between ticks: the screen runs one tick behind, so the picture to come is always there. Every neighbouring pair of pictures has one
   that was built from the other, so its vectors say how the picture moves between them; both are drawn moved part of the way and mixed.
-- About 220 slices that need nothing from each other: contexts and motion candidates come from the slice's own blocks.
+- 256 slices that need nothing from each other: contexts and motion candidates come from the slice's own blocks.
 - The player decodes every letter once, at the start, into a list of blocks and coefficients. Then it rebuilds one picture a tick
-  from the list, five ticks ahead, into one of 8 slots. Inter blocks need no neighbouring pixels. The still takes 273 drawings, the letters about 210: some 16 s at 30 a second.
+  from the list, five ticks ahead, into one of 8 slots. Inter blocks need no neighbouring pixels. The still takes 277 drawings, the letters about 230: some 17 s at 30 a second, after the page is read.
 
 ## Results at full size
 All 30 drawings a second of one loop at 1920 x 1140, against the 60 fps clip at the same moments. VMAF / VMAF-NEG / luma PSNR, one page each:
-| Clip | First player | This one, no pictures between ticks | This one |
+| Clip | First player | Still with moving detail, 30 a second | This one: the same on the turning page |
 |---|---|---|---|
-| Zhuang, 6.4 s, gentle motion | 63.0 / 61.5 / 35.4 | 67.8 / 66.3 / 36.1 | 68.8 / 67.3 / 36.2 |
-| M4A1, 8 s, more motion | 48.3 / 45.8 / 27.5 | 58.8 / 55.7 / 28.2 | 67.4 / 65.0 / 31.7 |
+| Zhuang, 6.4 s, gentle motion | 63.0 / 61.5 / 35.4 | 68.8 / 67.3 / 36.2 | 74.0 / 72.5 / 37.2 |
+| M4A1, 8 s, more motion | 48.3 / 45.8 / 27.5 | 67.4 / 65.0 / 31.7 | 73.1 / 70.9 / 32.7 |
 
-At 12 pictures a second, against the clip at 12 fps (before pictures between ticks): Zhuang 65.6 -> 70.0, M4A1 55.8 -> 69.2 VMAF.
-The app's budget lets this player draw at sharpness 1.07, the first one at 1.23. On the test window's smaller canvas that costs about 1.4 VMAF.
+At 12 pictures a second, against the clip at 12 fps, VMAF of the three players: Zhuang 65.6, 70.0, 75.4; M4A1 55.8, 69.2, 75.2.
+The app's budget lets this player draw at sharpness 1.03, the one before at 1.07, the first one at 1.23. The scores above are at full size and leave this out.
+The start takes longer: about 12 s to compile, up to 10 s more until the app starts the player on the page, 26 to 46 s to read it and 17 s to decode the letters and
+the still. Until then the window shows one plain colour. Windows of 1280 x 720 and 960 x 1000 had not finished reading after 50 s.
+
+The first two versions of the turning page never got past the plain colour inside the app. This one plays Zhuang there, on an RTX 5070.
+M4A1 has not yet: its start did not finish, for a reason not known so far, though the same page reads whole in the copy of the app's loop.
+
+How much of the fine detail is left, as the contrast of the two finest of four bands (16 x 16 cosine waves) against the clip:
+| Clip | Prism's HD key frame, unmoved | This page's still | Drawn, first picture | Drawn, later pictures |
+|---|---|---|---|---|
+| Zhuang | 68 / 53 % | 83 / 74 % | 76 / 68 % | about 66 / 62 % |
+| M4A1 | 89 / 88 % | 94 / 91 % | 79 / 73 % | about 57 / 53 % |
+
+So the page holds a sharper still than the key frame; the loss is in moving its detail along. Where the match is unsure the detail fades: on M4A1 the mean trust is 0.65 to 0.69, on Zhuang 0.94.
 
 A clip only shrunk to 960 x 570 and enlarged again (cubic) has VMAF 82 (Zhuang) and 88 (M4A1).
 

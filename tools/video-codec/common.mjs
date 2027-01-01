@@ -235,12 +235,12 @@ export function deblock(rec, o, M, frameStep16, key, qmap, part = -1) {
 }
 
 // --- the words (24 bits each) a page carries; fixed places, for up to 96 frames (with the still, 99 pictures) and 224 slices ---
-export const PAGE_W = 128 * 320
-export const FR0 = 16, FR1 = 116, FR2 = 217, DSP = 318, SL = 414, SLN = 224, QM = SL + 4 * SLN, CT = QM + 45, TB = CT + ((NCTX + 2) >> 1)
+export const PAGE_W = 128 * 446
+export const FR0 = 16, FR1 = 116, FR2 = 217, DSP = 318, SL = 414, SLN = 256, QM = SL + 4 * SLN, CT = QM + 45, TB = CT + ((NCTX + 2) >> 1)
 /** the most coefficients and blocks of one picture (the player's points a draw) */
 export const MAXC = 14000, MAXB = 3000
 /** a part of the still may take up to PRE draws */
-export const PRE = 4
+export const PRE = 5
 export const SLOTS = 8, LEAD = 5
 /** which picture slot each frame lives in: the video's first frame has slot 0 for good, the others 1 to 7. Frame number d of the coding order is
  * decoded at tick d - LEAD of the loop (before it for the first few), shown at its own tick, and kept while others need it. */

@@ -1,19 +1,20 @@
 // sim.mjs <player.ts> <page.svg> <decoded.yuv from dec.mjs> [frames=4]: runs the player's own code on the processor, from the page's
-// dots on, for the still and the first video frames of the coding order, and compares each with the decoder's. Not run: what is shown
+// words on, for the still and the first video frames of the coding order, and compares each with the decoder's. Not run: what is shown
 import fs from 'node:fs'
 import * as C from './common.mjs'
+import { wordsOf, pageCheck } from './page.mjs'
 const [, , ts, page, yuv, count = '4'] = process.argv, M = C.PARTS + +count
 const names = ['acc', 'ctl', 'Q', 'D', 'items', 'itemsW', 'coef', 'coefW', 'map', 'moves', 'rows', 'ref0', 'ref1', 'cur', 'dbV', 'dbH', 'still', 'slots', 'slotsW']
 const tmp = `./_sim${process.pid}.ts`; fs.writeFileSync(tmp, fs.readFileSync(ts, 'utf8').replace("'claude-code/shader'", "'./shim.mjs'").replace('export default', `export { ${names} }\nexport default`))
 const sh = await import('./shim.mjs'); let m; try { m = await import(tmp) } finally { fs.unlinkSync(tmp) }
-const svg = fs.readFileSync(page, 'utf8'), text = [...svg.matchAll(/<text [^>]*>([^<]*)<\/text>/g)].map(t => [...t[1]].map(c => c.codePointAt(0) - 0x2800)), R = text.length / 3, W = text[0].length, BIT = [1, 8, 2, 16, 4, 32, 64, 128]
-sh.scene.sample = uv => { const x = Math.floor(uv.x * W * 2), y = Math.floor((1 - uv.y) * R * 4), b = BIT[(y & 3) * 2 + (x & 1)]; return new sh.V(...[0, 1, 2].map(l => (text[l * R + (y >> 2)]?.[x >> 1] & b ? 1 : 0)), 1) }
+// the words go straight where the player's reading of the page leaves them: what a letter looks like only a browser can say
+const given = wordsOf(fs.readFileSync(page, 'utf8')); [...given, 0x42524c, ...pageCheck(given)].forEach((w, i) => m.acc.put(i % m.acc.w, Math.floor(i / m.acc.w), new sh.V((w >> 16) / 255, (w >> 8 & 255) / 255, (w & 255) / 255, 1)))
 const t0 = Date.now(), say = s => console.log(`${((Date.now() - t0) / 1000).toFixed(0).padStart(4)} s  ${s}`), state = (x, l) => m.ctl.data[(31 * 64 + x) * 4 + l]
 const n = C.PAGE_W, words = i => { const c = m.acc.data, k = i * 4; return Math.round(c[k] * 255) * 65536 + Math.round(c[k + 1] * 255) * 256 + Math.round(c[k + 2] * 255) }
 let f = 0, slices = 0, decodeFrames = 0, done = 0, fails = 0; const want = fs.readFileSync(yuv), box = [[0, 31, 16, 32]]
 for (; ; f++) {
   sh.tick(f, 0.02)
-  if (!state(1, 0)) { if (f % 4 === 0) m.acc.run(); m.ctl.run(); if (f > 20) throw new Error('page never ready'); continue }
+  if (!state(1, 0)) { m.ctl.run(); if (f > 20) throw new Error('page never ready'); continue }
   if (!slices) { slices = words(1) >> 12; while (words(C.SL + 4 * (slices - 1)) >> 10 >= M) slices--; say(`page ready at frame ${f}; simulating ${slices} of ${words(1) >> 12} slices`) }
   m.ctl.run(box)
   if (state(0, 0) === 1) {
