@@ -5,7 +5,9 @@ const vec = (...p) => (p.length === 1 ? new V(p[0], p[0], p[0], p[0]) : new V(p[
 export const vec2 = vec, vec3 = vec, vec4 = vec
 export const { abs, floor, cos, sqrt } = Math
 export const dot = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
-export const max = (a, b) => (a > b ? a : b), min = (a, b) => (a < b ? a : b), clamp = (v, a, b) => (v < a ? a : v > b ? b : v), mod = (a, b) => a - b * Math.floor(a / b)
+export const max = (a, b) => (a > b ? a : b), min = (a, b) => (a < b ? a : b), clamp = (v, a, b) => (v < a ? a : v > b ? b : v), 
+  /** as a graphics card does it, with a rounded 1 / b: mod(47, 47) is 47 */
+  mod = (a, b) => a - b * Math.floor(Math.fround(Math.fround(a) * Math.fround(1 / b)))
 export const int = x => { if (Math.abs(x) > 2 ** 53) throw new Error('int range'); return x > 2147483647 || x < -2147483648 ? Number(BigInt.asIntN(32, BigInt(Math.trunc(x)))) : x | 0 }
 export const signed = i => i | 0, unsigned = i => i >>> 0, range = n => Array.from({ length: n }, (_, i) => i)
 export const values = r => Object.fromEntries(Object.keys(r).map(k => [k, 0])), size = { x: 1920, y: 1140 }, scene = { sample: null }

@@ -27,6 +27,9 @@ const LEV = 8
 const DONE = 9
 const byte = (x: number) => floor(x * 255 + 0.5)
 const word = (c: vec4): Int => int(int(int(byte(c.r)) << 16) | int(int(byte(c.g)) << 8) | int(byte(c.b)))
+/** x mod n for whole numbers. Graphics cards divide by multiplying with a rounded 1 / n, so that 47 / 47 can come out below 1 and its remainder as 47, not 0:
+ * use this one wherever n is no power of two (below 100: 41, 47, 55, 61, 82, 83, 94 and 97) */
+const wrap = (x: number, n: number) => x - n * floor((x + 0.5) / n)
 const pow2 = (e: number) => (e < 0.5 ? 1 : e < 1.5 ? 2 : e < 2.5 ? 4 : e < 3.5 ? 8 : e < 4.5 ? 16 : 32)
 
 const lane = (t: vec4, i: number) => (i < 0.5 ? t.x : i < 1.5 ? t.y : i < 2.5 ? t.z : t.w)
@@ -86,7 +89,7 @@ function offset(k: number, down: boolean): vec4 {
 function pageWord(i: number, old: vec4): vec4 {
   const row = floor((i + 0.5) / 71)
   const c = 2 * (i - 71 * row)
-  const j = mod(row + 30, 9)
+  const j = wrap(row + 30, 9)
   const r = D.at(inD(7776 + j))
   if (abs(r.x - row) > 0.5 || r.y < 0.5) return old
   const l = floor((c + 0.5) / 47)
@@ -184,7 +187,7 @@ function taught(x: number, y: number, old: vec4): vec4 {
   const v = y * 16 + i
   const a = floor((v + 0.5) / 138)
   const l = floor((v - 138 * a + 0.5) / 46)
-  const j = mod(a, 9)
+  const j = wrap(a, 9)
   return abs(D.at(inD(7785 + j)).x - a) > 0.5 ? old : D.at(inD((j * 144 + l * 48 + 2 + v - 138 * a - 46 * l) * 6 + x - 6 * i))
 }
 // Telling a letter: first the two nearest of the 64 groups' first letters, then the nearest of their 128, in eight parts; a frame later the parts put together.
@@ -279,7 +282,7 @@ const slicesLeft = () => {
   return n
 }
 const frames = () => mod(num(1), 4096)
-const wanted = (t: number, N: number) => floor((t + 5.5) / N) * (N - 1) + mod(t + 5, N)
+const wanted = (t: number, all: number) => floor((t + 5.5) / all) * (all - 1) + wrap(t + 5, all)
 function next(): vec4 {
   const o = ctl.at(vec2(0, 31))
   if (o.x < 0.5) return vec4(ctl.at(vec2(1, 31)).x > 0.5 ? 1 : 0, 0, 0, 0)
@@ -322,7 +325,7 @@ const ctl: Buffer = buffer({ size: [64, 40], float: 32, filter: 'nearest' }, q =
   const part = min(floor((s.y + 0.5) / 69), 3)
   const sub = s.y - 69 * part
   const halve = still && s.y > 275.5
-  const d = still ? part : 4 + mod(s.z - 1, N - 1)
+  const d = still ? part : 4 + wrap(s.z - 1, N - 1)
   const on = (s.x > 1.5 && s.x < 2.5) || (s.x > 2.5 && s.y > 0.5)
   const h = num(16 + d)
   if (q.cell.x < 2.5) return vec4(on ? 1 : 0, d, halve ? 0 : mod(floor(h / 1048576), 8), mod(h, 4096))
@@ -546,7 +549,7 @@ const D: Buffer = buffer({ size: [256, 72], float: 32, filter: 'nearest' }, q =>
     if (ph > DONE - 0.5 || (row > S0 - 0.5 && row < S1 - 0.5 && k > mine + 0.5)) break
     steps = steps + 1
     const N = lg > 2.5 ? 32 : lg > 1.5 ? 16 : 8
-    const x = mod(sb, 30) * 32 + zx(z) * 8
+    const x = wrap(sb, 30) * 32 + zx(z) * 8
     const y = floor((sb + 0.5) / 30) * 32 + zy(z) * 8
     // the transform at hand: the lowest bit of pend
     const tu = mod(pend, 2) > 0.5 ? 0 : mod(pend, 4) > 1.5 ? 1 : mod(pend, 8) > 3.5 ? 2 : mod(pend, 16) > 7.5 ? 3 : mod(pend, 32) > 15.5 ? 4 : 5
@@ -694,7 +697,7 @@ const D: Buffer = buffer({ size: [256, 72], float: 32, filter: 'nearest' }, q =>
       const plain = !key && mode > 0.5 && mode < 7.5
       // remember it if it ends at the bottom of its 32 x 32 block, for the block under that
       const bx = x - 32 * floor((x + 0.5) / 32)
-      if (abs(mod(sb, 30) - col) < 0.5 && abs(mod(y + N, 32)) < 0.5) {
+      if (abs(wrap(sb, 30) - col) < 0.5 && abs(mod(y + N, 32)) < 0.5) {
         const l = bx < 0.5
         const r = bx + N > 16.5 && bx < 16.5
         wa = l ? (plain ? A : 0) : wa
@@ -718,7 +721,7 @@ const D: Buffer = buffer({ size: [256, 72], float: 32, filter: 'nearest' }, q =>
       z = z + (lg > 2.5 ? 16 : lg > 1.5 ? 4 : 1)
       sb = z > 15.5 ? sb + 1 : sb
       if (z > 15.5) {
-        const o = D.at(vec2(sl, S1 + mod(sb, 30)))
+        const o = D.at(vec2(sl, S1 + wrap(sb, 30)))
         u0a = o.x
         u0b = o.y
         u1a = o.z
@@ -812,7 +815,7 @@ function basisOf(N: number, u: number, x: number): number {
 /** the sine transform's basis times 4096 */
 function sineOf(N: number, u: number, x: number): number {
   const p = 2 * N + 1
-  const m = mod((2 * u + 1) * (x + 1), 2 * p)
+  const m = wrap((2 * u + 1) * (x + 1), 2 * p)
   const s = m > p - 0.5 ? -1 : 1
   const a = m > p - 0.5 ? m - p : m
   const i = a > N + 0.5 ? p - a : a
