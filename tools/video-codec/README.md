@@ -14,6 +14,7 @@ Clips, pages and pictures go in `work/`, which git ignores: never commit files m
 - `common.mjs` the integer steps shared by the encoder and the decoder, and the places of the words in a page
 - `enc.mjs` encoder; `stream.mjs` range coder and page words; `page.mjs` the page as a book of letters (57,088 words of 24 bits); `alphabet.json` its 4,096 letters
 - `dec.mjs` decodes from the words alone; `make-player.mjs` writes the shader; `sim.mjs` and `shim.mjs` run the shader's code on the processor and compare it with `dec.mjs`
+- `preview.mjs` the blurred picture that shows while a page is read; `palette.json` its 32 letters, with the ink each has in 16 parts of its cell
 - `convert.mjs` does it all for one clip; `drawn.mjs` works out what the player draws; `loop.mjs` finds the best loop cut; `score.mjs`, `up.sh`, `judge.sh`, `sweep.sh` measure
 
 ## Use
@@ -44,14 +45,18 @@ Measured on one computer (Windows 11, RTX 5070), with the app's drawing imitated
 - Slow drawing: with the page drawn 16 times a second instead of 48, one to two rounds; with the player slowed to 20 a second as well, four.
 - Text contrast: a display gamma 0.74 or 1.34 times the usual gives 0.1 to 0.9 % mistakes, and the page took 55 and 87 s instead of 15 to 28.
 - Font: Microsoft YaHei is needed. Windows 10 and 11 list it among their main fonts, not among the optional ones. With any other font 60 to 90 % of the letters are wrong: no macOS or Linux.
-- Graphics card: the app's estimate allows the player on fast cards only. On others, and until the page is read, the window shows one plain colour: `/prism set live.player warp` plays the key frame there.
+- Graphics card: the app's estimate allows the player on fast cards only. On others, and until the page is read, the window shows a blurred picture: `/prism set live.player warp` plays the key frame there.
 - After the app has stopped a slow shader, no shader starts for 5 minutes.
 
 ## The page: a book of letters
 The app draws a page that contains a style animation again and again and hands each drawing to the shader. The first players read one drawing, so
 all words had to be visible at once, and only simple signs (Braille, 8 bits a character) could be told apart at that size. Now the page
 turns: 864 larger letters at a time, 36 x 24, three colours on top of each other, each letter one of 4,096 (12 bits). 171 KB in the same 131,072 characters, against 123 KB.
-- What people see is unchanged: the app holds the visible copy still, without its animations, and there the page is one plain colour.
+- What people see is a blurred picture: the app holds the visible copy still, without its animations, and there the leaves are hidden. 36 x 15 letters in each of three colours, from
+  bare paper to nearly solid black and heavier on one side or another, stretched over the window and blurred by the style, in the 2,300 characters the leaves leave free.
+  `preview.mjs` picks each letter by the error left after the blur, going round six times. The moving copy shows it for the first half second and four times in each round of 15 s, on an empty leaf of its
+  own; a green spot in the corner tells the player, which keeps it in the texture that later holds the flow and shows it until the video plays. Every drawing of it
+  has to make its letter shapes again at that size: with 200 different letters that took 1,440 of the 1,500 ms of pauses the app allows, with 32 hardly more than without, at 4 to 6 % more error.
 - The letters are Chinese characters and signs of Microsoft YaHei that take three bytes, or one character of the limit. A page therefore needs that font, so for now Windows.
 - The player is told no shapes. The first rows show all 4,096 letters in order; the player keeps 24 numbers for each (the slowest waves of its 8 x 8 boxes)
   as the letter looks here, at this size, on this card. It learns them again each time through.
@@ -102,9 +107,9 @@ All 30 drawings a second of one loop at 1920 x 1140, against the 60 fps clip at 
 | M4A1, 8 s, more motion | 48.3 / 45.8 / 27.5 | 67.4 / 65.0 / 31.7 | 73.1 / 70.9 / 32.7 |
 
 At 12 pictures a second, against the clip at 12 fps, VMAF of the three players: Zhuang 65.6, 70.0, 75.4; M4A1 55.8, 69.2, 75.2.
-The app's budget lets this player draw at sharpness 0.99 (1.03 with lines of 48 letters), the one before at 1.07, the first one at 1.23. The scores above are at full size and leave this out.
+The app's budget lets this player draw at sharpness 0.96 (0.98 before the blurred picture, 1.03 with lines of 48 letters), the one before at 1.07, the first one at 1.23. The scores above are at full size and leave this out.
 The start takes longer: about 12 s to compile, up to 10 s more until the app starts the player on the page, 16 s to read it and 19 s to decode the letters and
-the still. Until then the window shows one plain colour. The page is read in one round in windows of 1707 x 913, 1280 x 720 and 960 x 1000, also with 12 ms of other work
+the still. Until then the window shows the blurred picture. The page is read in one round in windows of 1707 x 913, 1280 x 720 and 960 x 1000, also with 12 ms of other work
 in each of the app's frames.
 
 The first two versions of the turning page never got past the plain colour inside the app. This one plays there, on an RTX 5070: Zhuang with the first alphabet, M4A1 only since the weak letters were replaced.
