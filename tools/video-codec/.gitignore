@@ -1,0 +1,6 @@
+work/
+*.yuv
+*.bin
+*.mp4
+*.png
+prior.json

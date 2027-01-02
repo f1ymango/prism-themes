@@ -1,4 +1,5 @@
 import { expect, test } from 'claude-code/testing'
+import { STRIP, prism } from './kit'
 
 import { alertText, describeError, doctorLines, healthFile, record, settle, stripText } from '../core/health'
 import type { HealthProblem } from '../core/health'
@@ -36,7 +37,6 @@ test('health: the page may read the report, and removal takes it away', async ()
   expect(OUR_FILES.includes('prism-health.json')).toBe(true)
 })
 
-const STRIP = { plugin: 'prism-themes', component: 'AbovePrompt', props: { hasSurvey: false } } as const
 
 test('an update that breaks one part: the rest still starts, and the person is told', async ($, on) => {
   const stored = new Map<string, unknown>([['lastGood', '2.1.318']])
@@ -63,7 +63,7 @@ test('an update that breaks one part: the rest still starts, and the person is t
   expect(toasts.some(t => t.startsWith('Prism needs a fix since Claude Code updated (2.1.318 → 2.1.321): applying and switching themes'))).toBe(true)
   expect(stored.get('lastGood')).toBe('2.1.318') // not a clean start: the old version stays the last good one
 
-  await $.command.run({ command: 'prism', args: '' })
+  await $.command.run(prism(''))
   const ui = await $.ui.mount({ ...STRIP, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /^⚠ Not working/ }))?.text).toBe(
     '⚠ Not working: applying and switching themes. /prism doctor says why.')
@@ -71,7 +71,7 @@ test('an update that breaks one part: the rest still starts, and the person is t
   expect(toasts.at(-1)).toBe("Prism couldn't switch to Dusk: HooksError: prism-themes: $.store.set: store.set changed. The page may still show the old theme. /prism doctor")
   await ui.unmount()
 
-  const doctor = ((await $.command.run({ command: 'prism', args: 'doctor' })) as { text?: string }).text ?? ''
+  const doctor = ((await $.command.run(prism('doctor'))) as { text?: string }).text ?? ''
   expect(doctor.includes('  Claude Code: 2.1.321 (last ran with no errors on 2.1.318)')).toBe(true)
   expect(doctor.includes('  ✗ applying and switching themes: HooksError: prism-themes: $.store.set: store.set changed')).toBe(true)
 })

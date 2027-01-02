@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
+import { STRIP, prism } from './kit'
 
-const STRIP = { plugin: 'prism-themes', component: 'AbovePrompt', props: { hasSurvey: false } } as const
 
 test('the strip reports a missing backdrop layer, on every surface', async ($, on) => {
   on('command.register', () => ({ value: { command: 'prism' } }))
@@ -21,7 +21,7 @@ test('the strip reports a missing backdrop layer, on every surface', async ($, o
   on('ui.toast', () => ({ value: undefined }))
 
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await $.command.run({ command: 'prism', args: '' })
+  await $.command.run(prism(''))
 
   const first = await $.ui.mount({ ...STRIP, surface: 'desktop' })
   expect((await first.find({ type: 'Text', text: /^Backdrop \(official API\)/ }))?.text).toBe(

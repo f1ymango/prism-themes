@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, ThemeColors } from 'claude-code'
+import type { EngineInterface, Register, ThemeColors, ThemeStyle } from 'claude-code'
 
 import type { Discovery } from '../core/discover'
 import { alertText, describeError, doctorLines, healthFile, partName, record, settle, stripText } from '../core/health'
@@ -11,9 +11,12 @@ import { CHANNEL_KINDS, cellsRate, channelProbe, type ChannelKind, type ChannelP
 import { OFFICIAL_SVG_MAX, glassFor, isOlderEngine, sceneName, sceneOf, schemeFor } from '../core/official'
 import type { Glass } from '../core/official'
 import { slugOf } from '../core/removal'
+import { updateStore } from '../core/store'
+import type { CasStore } from '../core/store'
+import { deriveStyle, genericFontsOnly, mergeStyle, withMessageTokens } from '../core/style'
+import { modeOf } from '../core/palette'
 import { makeColors } from './make-colors.js'
 import { gradientSvg, resolve } from '../core/resolve'
-import type { MessageStyle } from '../core/message-style'
 import type { Panels, Theme } from '../core/resolve'
 import { pickRule } from '../core/schema'
 import { ALIASES, changedSummary, cleanSettings, describeSettings, findSetting, migrateLegacy, parseValue } from '../core/settings'
@@ -27,6 +30,7 @@ import {
 } from './host'
 import { join } from '../core/discover'
 import type { Library, PulseKind, SessionEvent, SessionState } from './host'
+import type { MotionChipProps } from './motion-chip'
 
 const P = 'prism-themes'
 const isOpen = atom({ plugin: 'prism-themes', key: 'isOpen' } as const, false)
@@ -52,6 +56,29 @@ let backdropSet = false
 let backdropShape: 'scene' | 'nested' | 'older' | undefined
 /** Whether this engine takes `colors` in $.theme.set (2.1.324+), once learnt. */
 let colorsTaken: boolean | undefined
+/** Whether this engine takes `style` in $.theme.set, once learnt; and what the last set did with it. */
+let styleTaken: boolean | undefined
+/** False once this engine refused font names in `style` (2.1.355 does): the generic fonts go instead, until the next load. */
+let fontNamesTaken: boolean | undefined
+/** Whether the last style went with its generic fonts in place of the names it asks for. */
+let fontsCut = false
+/**
+ * How long the session start took: `own` is the hook's own time, what its budget counts
+ * (40 s on an engine with no JIT, 2.1.339+; 10 s before), and `wall` includes the $ calls it waited on.
+ */
+const hookTimes: Record<'start', { own?: number; budget?: number; wall: number } | undefined> = { start: undefined }
+type Budget = { ms: number; remainingMs: number }
+function timeHook(which: 'start', t0: number, budget: Budget | undefined) {
+  const own = budget && Number.isFinite(budget.remainingMs) && budget.ms > 0 ? Math.max(0, budget.ms - budget.remainingMs) : undefined
+  hookTimes[which] = { own, budget: budget?.ms || undefined, wall: Date.now() - t0 }
+}
+const timeText = (which: 'start') => {
+  const h = hookTimes[which]
+  if (!h) return 'not timed yet'
+  const own = h.own === undefined ? '' : `${(h.own / 1000).toFixed(2)} s of its own time${h.budget ? ` (limit ${h.budget / 1000} s)` : ''}, `
+  return `${own}${(h.wall / 1000).toFixed(2)} s in all`
+}
+let styleState: 'sent' | 'off' | 'older' | 'none' | { refused: string } = 'none'
 /** The engine took the theme's colours ($.theme.set colors): the page leaves its palette tokens to the app while the app shows them. */
 let colorsSent = false
 /** A picture background drawn as an official backdrop: its scene name and SVG source, for the Backdrop hook. */
@@ -101,11 +128,27 @@ async function readBeats($: EngineInterface): Promise<Record<string, number>> {
 }
 async function beat($: EngineInterface) {
   if (!liveScene || liveScene.native) return
-  const all = await readBeats($)
-  const now = Date.now()
-  for (const [k, t] of Object.entries(all)) if (typeof t !== 'number' || now - t > 2 * REST_MS) delete all[k]
-  all[beatId] = now
-  await $.store.set('liveBeats', all).catch(() => undefined)
+  // every Prism load stamps its own entry: a compare-and-set keeps another session's stamp written meanwhile
+  await updateStore(storeOf($), 'liveBeats', v => {
+    const all: Record<string, number> = v && typeof v === 'object' ? { ...(v as Record<string, number>) } : {}
+    const now = Date.now()
+    for (const [k, t] of Object.entries(all)) if (typeof t !== 'number' || now - t > 2 * REST_MS) delete all[k]
+    all[beatId] = now
+    return all
+  }, { cas: casOk() }).catch(() => undefined)
+}
+/** $.store for core/store.ts: the engine wants every call spelled $.store.get(...) where it is made. */
+const storeOf = ($: EngineInterface): CasStore => ({
+  get: (key, o) => (o ? $.store.get(key, o) : $.store.get(key)),
+  set: (key, value, o) => (o ? $.store.set(key, value, o) : $.store.set(key, value)),
+})
+/** Whether to try $.store's compare-and-set (Claude Code 2.1.333+): yes unless the engine is known to be older. */
+const casOk = () => !engineVersion || atLeast(engineVersion, '2.1.333')
+/** True when version `v` (a.b.c) is `min` or later. */
+function atLeast(v: string, min: string) {
+  const a = v.split(/[.-]/).map(Number), b = min.split('.').map(Number)
+  for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== b[i]) return (a[i] ?? 0) > b[i]!
+  return true
 }
 /** At a session start with a live backdrop: wait out the page's rest if the last Prism load that drew it just ended. */
 async function remountAfterRest($: EngineInterface, id: string) {
@@ -150,7 +193,32 @@ const pageColour = (source: string): PageColour | undefined => {
   const m = /<desc>#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})<\/desc>/.exec(source)
   return m ? { red: parseInt(m[1]!, 16) / 255, green: parseInt(m[2]!, 16) / 255, blue: parseInt(m[3]!, 16) / 255 } : undefined
 }
-let liveScene: { scene: string; source: string; id: string; native: boolean; generic: boolean; key: boolean; page?: PageColour; hd?: boolean } | undefined
+let liveScene: { scene: string; source: string; id: string; native: boolean; generic: boolean; key: boolean; page?: PageColour; hd?: boolean; video?: 'start' | 'page' } | undefined
+/**
+ * A video page (<id>-video.svg, tools/video-codec) starts in two steps. Desktop adds up the pauses while a page turns and
+ * stops its shader for good at a total, and compiling the player alone makes most of them. So the player first runs over
+ * a still Svg of the page's flat colour, for COMPILE_MS from its first drawing, and only then gets the page.
+ */
+const COMPILE_MS = 12000
+/** the video (theme and redraw) whose player has had its time to compile */
+let videoReady: string | undefined
+let videoWait: { scene: string; timer: unknown } | undefined
+const videoKey = (id: string) => `${id}|${liveRedraw}`
+function startVideo($: EngineInterface, scene: string, id: string) {
+  if (videoWait?.scene === scene) return
+  stopTimer(videoWait?.timer)
+  videoWait = {
+    scene,
+    timer: $.clock.after(COMPILE_MS, () => {
+      videoWait = undefined
+      if (liveScene?.scene !== scene) return
+      videoReady = videoKey(id)
+      void applyTheme($, id).catch(() => undefined)
+    }),
+  }
+}
+/** A still Svg of one colour: what shows where a page would be seen as dots or letters. */
+const flatSvg = (c: PageColour) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 9" preserveAspectRatio="none"><rect width="16" height="9" fill="#${(['red', 'green', 'blue'] as const).map(k => Math.round(c[k] * 255).toString(16).padStart(2, '0')).join('')}"/></svg>`
 /** /prism native on|off: play the live wallpaper from <id>-native.svg, an Svg that moves by itself (no shader). */
 let native = false
 /** /prism livedebug on|off: the live player (hooks/live.ts) draws what it reads from the data strip on top. */
@@ -185,19 +253,27 @@ function probeSvg(n: number): string {
     `<rect width="${n}" height="${h}" fill="#202020"/>${body}</svg>`
 }
 /**
- * The live Svg for a theme: <id>-native.svg when native motion is on; else <id>-key.svg (keyframe and motion both as
+ * The live Svg for a theme: <id>-native.svg when native motion is on; else <id>-video.svg (the loop as coded video,
+ * played by hooks/live-video.ts) on Windows unless live.player is warp; else <id>-key.svg (keyframe and motion both as
  * data, played by hooks/live-key.ts); else <id>-live.svg (picture + its motion in a data strip, hooks/live.ts); else
- * <id>.svg for a theme with its own motion module. The last three work for any theme.
+ * <id>.svg for a theme with its own motion module. All but the last work for any theme.
  */
-async function findLive($: EngineInterface, id: string): Promise<{ source: string; generic: boolean; key?: boolean; page?: PageColour; hd?: boolean } | undefined> {
+async function findLive($: EngineInterface, id: string): Promise<{ source: string; generic: boolean; key?: boolean; page?: PageColour; hd?: boolean; video?: boolean } | undefined> {
   if (native) {
     const own = LIVE_THEMES.has(id) ? await loadLive($, id, true) : undefined
     return own ? { source: own, generic: false } : undefined
   }
+  const s = await loadSettings($)
+  // the video page is set in a font only Windows has
+  if (discovery.os === 'windows' && choice(s, 'live.player') !== 'warp') {
+    const source = await loadLive($, `${id}-video`)
+    const page = source && pageColour(source)
+    if (source && page) return { source, generic: true, key: true, page, video: true }
+  }
   // a still page, when asked for (/prism set live.page on|hd): hd is <id>-hd.svg, 1920 x 1140, or else as `on` the page of
   // the usual keyframe. Its dots are Windows' own font. A render hook learns neither the window's size nor whether the
   // shader runs, so which one fits this computer is the person's choice.
-  const asked = discovery.os === 'windows' ? choice(await loadSettings($), 'live.page') : 'off'
+  const asked = discovery.os === 'windows' ? choice(s, 'live.page') : 'off'
   for (const kind of asked === 'hd' ? ['hd', 'page'] : asked === 'on' ? ['page'] : []) {
     const source = await loadLive($, `${id}-${kind}`)
     const page = source && pageColour(source)
@@ -274,24 +350,42 @@ type BackdropCalls = {
 }
 
 /** The theme's official colours, or undefined (and a note) when Desktop would refuse the palette. Throws on a bad colour. */
-function officialColors(t: Theme): ThemeColors | undefined {
+function officialColors(t: Theme, messages: boolean): ThemeColors | undefined {
   const out = officialPalette(t, makeColors)
-  if (out.refused) throw new Error(`${t.name}'s colours stay with the page: ${out.refused}`)
-  return out.theme
+  if (!out.theme) throw new Error(`${t.name}'s colours stay with the page: ${out.refused}`)
+  // the four message colours Desktop reads, which the derived style names (core/style.ts)
+  return messages ? { ...out.theme, inputs: withMessageTokens(out.theme.inputs, palettesOf(t)) } : out.theme
 }
 
-type Look = { colors?: ThemeColors; style?: MessageStyle; scene?: string; glass: Glass; scheme?: 'light' | 'dark' }
+/** A theme's palettes by mode: both for a light/dark theme, else its one palette under its own mode. */
+const palettesOf = (t: Theme) => (t.variants ? { ...t.variants } : { [modeOf(t.palette)]: t.palette })
+
+/** The style sent with a theme: Prism's own from its palette, font and corners, with the theme file's laid over it. */
+function styleFor(t: Theme | undefined, s: Settings, backdrop: boolean, glass: Glass): ThemeStyle | undefined {
+  if (!t || choice(s, 'messages.style') === 'off') return undefined
+  const own = deriveStyle({
+    palettes: palettesOf(t), font: t.font, radius: t.radius?.base, backdrop, glassOpacity: glass === false ? 1 : glass.opacity,
+  })
+  return mergeStyle(own, t.style)
+}
+
+type Look = { colors?: ThemeColors; scene?: string; glass: Glass; scheme?: 'light' | 'dark'; style?: ThemeStyle }
 
 /**
  * Sets Prism's look the official way, by whichever shape this engine takes, newest first (core/official.ts):
  * colours and backdrop in one $.theme.set (a later set or clear wipes both). `colors` says whether colours went in.
  */
-async function setOfficialLook($: EngineInterface, look: Look): Promise<BackdropAnswer & { colors: boolean; styleRefused?: string }> {
+async function setOfficialLook($: EngineInterface, look: Look): Promise<BackdropAnswer & { colors: boolean }> {
   const { scene, glass, scheme } = look
-  let style = look.style, styleRefused: string | undefined
   const none = { isDrawn: false, reason: 'nothing to draw: this Claude Code takes no colours, and the theme has no backdrop', colors: false }
   if (!backdropShape || backdropShape === 'scene') {
     let colors = colorsTaken === false ? undefined : look.colors
+    let style = styleTaken === false ? undefined : look.style
+    fontsCut = false
+    if (style && fontNamesTaken === false) {
+      const plain = genericFontsOnly(style)
+      if (plain) { style = plain; fontsCut = true }
+    }
     for (;;) {
       if (!colors && !scene && !style) return none
       try {
@@ -303,10 +397,20 @@ async function setOfficialLook($: EngineInterface, look: Look): Promise<Backdrop
         })
         backdropShape = 'scene'
         if (colors) colorsTaken = true
-        return { ...res, colors: !!colors, ...(styleRefused ? { styleRefused } : {}) }
+        if (style) { styleTaken = true; styleState = 'sent' }
+        return { ...res, colors: !!colors }
       } catch (err) {
-        // an engine with no `style` yet, or a value out of range: the theme goes on without it
-        if (style) { styleRefused = describeError(err); style = undefined; continue }
+        // A build that does not know `style` refuses the whole set, and so does one that finds a value out of range:
+        // set the theme again without it. Only the first means this engine never takes one.
+        if (style) {
+          // an engine that takes no font names refuses only those: keep the rest of the style
+          const plain = /fontFamily/.test(describeError(err)) ? genericFontsOnly(style) : undefined
+          if (plain) { style = plain; fontNamesTaken = false; fontsCut = true; continue }
+          if (isOlderEngine(err) && /style/.test(describeError(err))) { styleTaken = false; styleState = 'older' }
+          else styleState = { refused: describeError(err) }
+          style = undefined
+          continue
+        }
         // 2.1.323: no colours yet; try again with the backdrop alone
         if (colors && isOlderEngine(err, 'colors')) { colorsTaken = false; colors = undefined; continue }
         if (!isOlderEngine(err, 'overrideColorScheme') && !isOlderEngine(err, 'scene')) throw err
@@ -315,6 +419,8 @@ async function setOfficialLook($: EngineInterface, look: Look): Promise<Backdrop
     }
   }
   if (!scene) return none
+  // the older shapes of the call take no style
+  if (look.style && styleState === 'none') styleState = 'older'
   return { ...(await setOlderBackdrop($, scene, glass, scheme)), colors: false }
 }
 
@@ -350,6 +456,14 @@ const COLORS_TEXT: Record<ColorsState, string> = {
   older: 'not available: this Claude Code is older than 2.1.324, so the page paints them',
   sent: 'sent to the desktop app, which paints them while it shows this session (the page steps aside then)',
 }
+
+const styleSent = () => styleState === 'sent'
+const styleText = () => styleState === 'sent'
+  ? `sent to the desktop app with the theme${fontsCut ? ' (this Claude Code takes no font names, so its generic fonts draw instead)' : ''}`
+  : styleState === 'off' ? 'off (/prism set messages.style theme sends it)'
+    : styleState === 'older' ? 'not available: this Claude Code does not take a style yet'
+      : styleState === 'none' ? 'none for this theme'
+        : `refused, so the theme was set without it: ${styleState.refused}`
 
 const failure = (part: string) => problems.find(p => p.part === part)?.detail ?? 'unknown error'
 
@@ -393,8 +507,19 @@ async function loadSettings($: EngineInterface): Promise<Settings> {
   const moved = migrateLegacy({
     panels: await $.store.get('panels'), panelTint: await $.store.get('panelTint'), panelBlur: await $.store.get('panelBlur'),
   })
-  await $.store.set('settings', moved)
-  return moved
+  // another session may move them in at the same time, or have changed one since: what stands wins
+  const out = await updateStore(storeOf($), 'settings', v => (v && typeof v === 'object' ? cleanSettings(v) : moved), { cas: casOk() })
+  return out.value
+}
+/** Changes the settings by a read-change-write that keeps what another session wrote meanwhile ($.store is shared). */
+async function changeSettings($: EngineInterface, change: (s: Settings) => void): Promise<Settings> {
+  await loadSettings($)
+  const out = await updateStore(storeOf($), 'settings', v => {
+    const s = cleanSettings(v)
+    change(s)
+    return s
+  }, { cas: casOk() })
+  return out.value
 }
 const num = (s: Settings, k: string) => (typeof s[k] === 'number' ? (s[k] as number) : undefined)
 const choice = (s: Settings, k: string) => (typeof s[k] === 'string' ? (s[k] as string) : undefined)
@@ -480,8 +605,9 @@ async function applyTheme($: EngineInterface, id: string) {
   } else if (probeCells) {
     scene = PROBE_SCENE
   } else if (t && live) {
-    scene = sceneName(native ? 'native' : 'live', liveRedraw ? `${t.id}-r${liveRedraw}` : t.id)
-    nextLive = { scene, source: live.source, id: t.id, native, generic: live.generic, key: live.key === true, page: live.page, hd: live.hd }
+    const video = !live.video ? undefined : videoReady === videoKey(t.id) ? 'page' : 'start'
+    scene = sceneName(native ? 'native' : 'live', `${t.id}${liveRedraw ? `-r${liveRedraw}` : ''}${video === 'start' ? '-start' : ''}`)
+    nextLive = { scene, source: live.source, id: t.id, native, generic: live.generic, key: live.key === true, page: live.page, hd: live.hd, video }
   } else {
     const source = own ?? (await officialSource($, await themeMedia($, t)))
     if (source) {
@@ -493,18 +619,20 @@ async function applyTheme($: EngineInterface, id: string) {
   }
   // the theme's palette as the desktop app's own colours (2.1.324+); a palette Desktop would refuse stays with the page
   colorsSent = false
-  const colors = t && colorsTaken !== false ? await guard($, 'colors', async () => officialColors(t), 'note') : undefined
   const s = await loadSettings($)
+  const glass = glassFor(t, { panels: choice(s, 'panels.style') as Panels | undefined, panelTint: num(s, 'panels.tint'), panelBlur: num(s, 'panels.blur'), panelColor: choice(s, 'panels.color') })
+  // how the desktop app draws messages and tool rows (core/style.ts); an engine that refused it once gets none
+  const style = styleTaken === false ? undefined : styleFor(t, s, !!scene, glass)
+  const colors = t && colorsTaken !== false ? await guard($, 'colors', async () => officialColors(t, !!style), 'note') : undefined
+  styleState = !t ? 'none' : choice(s, 'messages.style') === 'off' ? 'off' : styleTaken === false ? 'older' : 'none'
   officialSvg = nextSvg
   liveScene = nextLive
-  const style = t?.style && choice(s, 'messages.style') !== 'off' ? t.style : undefined
+  // another look in between: the next start of a video gets its time to compile again
+  if (!liveScene?.video || videoReady !== videoKey(liveScene.id)) videoReady = undefined
   if (scene || colors || style) {
-    const glass = glassFor(t, { panels: choice(s, 'panels.style') as Panels | undefined, panelTint: num(s, 'panels.tint'), panelBlur: num(s, 'panels.blur'), panelColor: choice(s, 'panels.color') })
-    const res = await guard($, 'backdrop', () => setOfficialLook($, { colors, style, scene, glass, scheme: schemeFor(t) }), 'note')
+    const res = await guard($, 'backdrop', () => setOfficialLook($, { colors, scene, glass, scheme: schemeFor(t), style }), 'note')
     if (liveScene) startNote($, `backdrop ${scene}: ${!res ? 'failed' : res.isDrawn ? 'drawn' : `not drawn (${res.reason ?? '?'})`}`)
-    if (res && (res.isDrawn || res.colors)) backdropSet = true
-    if (style && res) await guard($, 'style', async () => { if (res.styleRefused) throw new Error(res.styleRefused) }, 'note')
-    if (res && style && !res.styleRefused) backdropSet = true
+    if (res && (res.isDrawn || res.colors || styleSent())) backdropSet = true
     colorsSent = !!res?.colors
     await update($, tier1, () => (!res ? { isDrawn: false, reason: `this Claude Code could not set one: ${failure('backdrop')}` }
       : !scene ? { isDrawn: false, reason: 'the theme has no backdrop the app can draw' }
@@ -524,7 +652,11 @@ async function applyTheme($: EngineInterface, id: string) {
   const effective = (choice(s, 'panels.style') as Panels | undefined) ?? t?.panels ?? 'glass'
   await update($, panels, () => effective)
   $.ui.status(statusOf(t, 'idle'))
+  // the motion button beside the prompt shows only with a wallpaper the shader moves
+  const control = !!liveScene?.key && !liveScene.native
+  if (control !== motionControl) { motionControl = control; $.ui.invalidate('ui.render') }
 }
+let motionControl = false
 
 /** The person's own pick: this session wears it now, and new sessions start with it. Returns what became of the default. */
 async function pickTheme($: EngineInterface, id: string): Promise<string> {
@@ -596,7 +728,9 @@ async function doctor($: EngineInterface): Promise<string> {
     ...discovery.evidence.map(e => `  ${e}`),
     `  official backdrop: ${!t1 ? 'not tried yet' : t1.isDrawn ? 'drawing' : `unavailable (${t1.reason ?? '?'})`}`,
     `  official colours: ${COLORS_TEXT[await read($, colorsState)]}${problems.some(p => p.part === 'colors') ? ` (${failure('colors')})` : ''}`,
+    `  official style (messages, headings, tool rows): ${styleText()}`,
     `  extension: ${t2?.state ?? 'unknown'}${t2?.slot ? ` at ${t2.slot}` : ''}`,
+    `  session start: ${timeText('start')}`,
     '',
     `Your themes: ${library.dir ? `${library.dir}\\themes` : 'no home folder'}`,
     `  ${library.themes.length ? library.themes.map(t => `${t.name} (${t.id})`).join(', ') : 'none yet'}`,
@@ -622,19 +756,17 @@ async function doctor($: EngineInterface): Promise<string> {
 async function changeSetting($: EngineInterface, key: string, raw: string): Promise<string> {
   const def = findSetting(key)
   if (typeof def === 'string') return def
-  const settings = await loadSettings($)
-  if (raw.trim().toLowerCase() === 'default') {
-    delete settings[def.key]
-  } else {
-    if (!raw.trim()) {
-      const now = settings[def.key] ?? def.fallback
-      return `${def.key}: ${now ?? 'the theme\'s own'}. ${def.help}. Change it with /prism set ${def.key} <value>.`
-    }
-    const parsed = parseValue(def, raw)
-    if ('error' in parsed) return `Usage: /prism set ${def.key} <value> — ${parsed.error}, or default`
-    settings[def.key] = parsed.value
+  const isDefault = raw.trim().toLowerCase() === 'default'
+  if (!isDefault && !raw.trim()) {
+    const now = (await loadSettings($))[def.key] ?? def.fallback
+    return `${def.key}: ${now ?? 'the theme\'s own'}. ${def.help}. Change it with /prism set ${def.key} <value>.`
   }
-  await $.store.set('settings', settings)
+  const parsed = isDefault ? undefined : parseValue(def, raw)
+  if (parsed && 'error' in parsed) return `Usage: /prism set ${def.key} <value> — ${parsed.error}, or default`
+  const settings = await changeSettings($, s => {
+    if (!parsed) delete s[def.key]
+    else s[def.key] = parsed.value
+  })
   await applyTheme($, await read($, current))
   const v = settings[def.key]
   const unit = def.spec.type === 'number' && def.spec.unit ? def.spec.unit : ''
@@ -685,12 +817,7 @@ ${CENSUS_LEGEND}
     case 'motion': {
       const v = value.toLowerCase()
       if (!['on', 'off'].includes(v)) return `Usage: /prism motion on|off — now ${motionOff ? 'off' : 'on'}`
-      motionOff = v === 'off'
-      await $.store.set('motionOff', motionOff)
-      $.ui.invalidate('ui.render')
-      return motionOff
-        ? 'Motion off: a live wallpaper holds still on its picture. /prism motion on brings the motion back.'
-        : 'Motion on: the live wallpaper moves again.'
+      return setMotion($, v === 'off')
     }
     case 'livedebug': {
       const v = value.toLowerCase()
@@ -753,15 +880,13 @@ ${CENSUS_LEGEND}
     }
     case 'reset': {
       if (!value) return 'Usage: /prism reset <key> — or /prism reset all'
-      const settings = await loadSettings($)
       let done = 'All settings are back to their defaults.'
       if (value.toLowerCase() === 'all') {
         await $.store.set('settings', {})
       } else {
         const def = findSetting(value)
         if (typeof def === 'string') return def
-        delete settings[def.key]
-        await $.store.set('settings', settings)
+        await changeSettings($, s => { delete s[def.key] })
         done = `${def.key} is back to its default (${def.fallback ?? 'the theme\'s own'}).`
       }
       await applyTheme($, await read($, current))
@@ -830,6 +955,25 @@ ${CENSUS_LEGEND}
   return next ? `Background: ${next.provider}, ${next.files.length} file(s), fit ${next.fit}, dim ${next.dim}.` : 'Background removed.'
 }
 
+/** /prism motion on|off and the button beside the prompt: a live key wallpaper holds still, or moves again. */
+async function setMotion($: EngineInterface, off: boolean): Promise<string> {
+  motionOff = off
+  await $.store.set('motionOff', motionOff)
+  $.ui.invalidate('ui.render')
+  return motionOff
+    ? 'Motion off: a live wallpaper holds still on its picture. /prism motion on brings the motion back.'
+    : 'Motion on: the live wallpaper moves again.'
+}
+
+/** The motion cell's label for the room beside the prompt, and what a click asks for; undefined when it won't fit. */
+let lastChipColumns = 40
+function motionChip(columns: number): MotionChipProps | undefined {
+  lastChipColumns = columns
+  const long = motionOff ? '▶ Play wallpaper' : '⏸ Pause wallpaper'
+  const label = columns >= long.length ? long : motionOff ? '▶' : '⏸'
+  return columns >= label.length ? { label, motion: motionOff ? 'on' : 'off' } : undefined
+}
+
 /** C5: tell this session's window what Claude is doing. Never blocks or fails the event it rides on. */
 function signal($: EngineInterface, kind: PulseKind | '', tool: string, now: SessionState = event.state) {
   void (async () => {
@@ -868,6 +1012,7 @@ const customText = (c: Custom | null) =>
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
+    const t0 = Date.now()
     const out = await next(e)
     cwd = e.cwd
     manual = false
@@ -912,6 +1057,8 @@ export const register: Register = on => {
       lastGood = engineVersion
     }
     await publishHealth($)
+    timeHook('start', t0, (next as unknown as { budget?: Budget }).budget)
+    startNote($, `session start took ${timeText('start')}`)
     return out
   })
 
@@ -1001,10 +1148,14 @@ export const register: Register = on => {
       if (liveScene.native) return <Svg source={liveSource(liveScene.source)} alt={alt} />
       if (liveScene.page) {
         const c = liveScene.page
-        const hex = (['red', 'green', 'blue'] as const).map(k => Math.round(c[k] * 255).toString(16).padStart(2, '0')).join('')
         // with no shader the page would show as dots: its flat colour instead
-        if (!('Shader' in els)) return <Svg source={`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 9" preserveAspectRatio="none"><rect width="16" height="9" fill="#${hex}"/></svg>`} alt="Your background" />
+        if (!('Shader' in els)) return <Svg source={flatSvg(c)} alt="Your background" />
         const { Shader } = els
+        if (liveScene.video) {
+          const starting = liveScene.video === 'start'
+          if (starting) startVideo($, scene, liveScene.id)
+          return <Shader module="./live-video.ts" values={{ debug: liveDebug ? 1 : 0, hold: motionOff ? 1 : 0, ...c }}><Svg source={liveSource(starting ? flatSvg(c) : liveScene.source)} alt={alt} /></Shader>
+        }
         if (liveScene.hd) return <Shader module="./live-hd.ts" values={{ debug: liveDebug ? 1 : 0, hold: motionOff ? 1 : 0, ...c }}><Svg source={liveSource(liveScene.source)} alt={alt} /></Shader>
         return <Shader module="./live-page.ts" values={{ debug: liveDebug ? 1 : 0, hold: motionOff ? 1 : 0, ...c }}><Svg source={liveSource(liveScene.source)} alt={alt} /></Shader>
       }
@@ -1026,6 +1177,28 @@ export const register: Register = on => {
     const t = allThemes().find(x => sceneName('gradient', x.id) === scene || x.id === scene)
     if (!t?.background) return next(e)
     return <Svg source={gradientSvg(t.background)} alt={`${t.name} background`} />
+  })
+
+  // Desktop's cells beside the prompt (Claude Code 2.1.331+): a live wallpaper's motion, on or off, as /prism motion.
+  // Shown only while a wallpaper the shader moves is on, where motion off holds it still. A cell draws no Button, so
+  // a Client (hooks/motion-chip.tsx) draws the label and posts the click.
+  on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
+    if (e.surface !== 'desktop' || !liveScene?.key || liveScene.native) return next(e)
+    const els = $.ui.resolve(e)
+    if (!('Client' in els)) return next(e)
+    const { Client } = els
+    const props = motionChip(e.props.maxColumns)
+    if (!props) return next(e)
+    return <Client key="prism-motion" module="./motion-chip.tsx" props={props} width={props.label.length} height={1} />
+  })
+
+  on('ui.message', async ($, e, next) => {
+    if (e.element !== 'prism-motion') return next(e)
+    const want = (e.data as { motion?: unknown } | null)?.motion
+    if (want !== 'on' && want !== 'off') return next(e)
+    $.ui.toast(await setMotion($, want === 'off'))
+    const props = motionChip(lastChipColumns)
+    return props ? { props } : {}
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {

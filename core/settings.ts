@@ -38,9 +38,11 @@ export const SETTINGS: SettingDef[] = [
   { key: 'text.halo', spec: { type: 'number', min: 0, max: 20, unit: 'px' }, fallback: 8,
     help: 'glow around text over a background, for readability (0 turns it off)' },
   { key: 'messages.style', spec: { type: 'choice', choices: ['theme', 'off'] }, fallback: 'theme',
-    help: 'fonts, bubbles and tool rows a theme brings, drawn by the desktop app; off keeps the app\'s own' },
+    help: 'the theme\'s fonts, message boxes and tool rows, drawn by the desktop app; off keeps the app\'s own' },
+  { key: 'live.player', spec: { type: 'choice', choices: ['video', 'warp'] }, fallback: 'video',
+    help: 'how a live wallpaper moves. video: real video, where a wallpaper has it (<id>-video.svg); one plain colour for about a minute first, each time it starts. Needs Windows and a fast GPU. warp: one picture, moved; starts in seconds' },
   { key: 'live.page', spec: { type: 'choice', choices: ['off', 'on', 'hd'] }, fallback: 'off',
-    help: 'live wallpapers read from a still page. hd: the 1920 x 1140 picture where a wallpaper has one (<id>-hd.svg), in a window of about 1200 x 750 or more; on: the usual picture, about 1100 x 700 or more. Both need Windows and a fast GPU' },
+    help: 'the warp player\'s picture, read from a still page. hd: the 1920 x 1140 picture where a wallpaper has one (<id>-hd.svg), in a window of about 1200 x 750 or more; on: the usual picture, about 1100 x 700 or more. Both need Windows and a fast GPU' },
   { key: 'reactions', spec: { type: 'choice', choices: ['on', 'off'] }, fallback: 'on',
     help: 'composer glow while a tool runs, shake on errors, edge glow while waiting for you' },
 ]
@@ -49,6 +51,7 @@ export const SETTINGS: SettingDef[] = [
 export const ALIASES: Record<string, string> = {
   glass: 'panels.tint', blur: 'panels.blur', panels: 'panels.style',
   dim: 'background.dim', fit: 'background.fit', every: 'background.interval',
+  style: 'messages.style',
 }
 
 export type Settings = Record<string, number | string>
@@ -82,7 +85,9 @@ export const parseValue = (def: SettingDef, raw: string): { value: number | stri
 export const cleanSettings = (raw: unknown): Settings => {
   const out: Settings = {}
   if (!raw || typeof raw !== 'object') return out
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+  // `style: off` is messages.style as Prism 0.13.1 and earlier stored it
+  const given = raw as Record<string, unknown>
+  for (const [k, v] of Object.entries(given.style === 'off' ? { 'messages.style': 'off', ...given } : given)) {
     const def = defOf(k)
     if (!def || (typeof v !== 'number' && typeof v !== 'string')) continue
     const p = parseValue(def, String(v))

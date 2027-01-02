@@ -4,8 +4,8 @@ import type { Palette } from './palette'
 import { isFont, isHex } from './palette'
 import type { Gradient, Panels, Status, Theme } from './resolve'
 import { safeCss } from './resolve'
-import { parseStyle } from './message-style'
-import type { MessageStyle } from './message-style'
+import { parseStyle } from './style'
+import type { StyleOverride } from './style'
 
 /** A theme as written, before inheritance: every layer optional. */
 export type Draft = {
@@ -23,8 +23,6 @@ export type Draft = {
   panels?: Panels
   /** colour of the glass side panels, #rrggbb; else the dark background */
   panelColor?: string
-  /** type, bubbles and tool rows, drawn by the desktop app */
-  style?: MessageStyle
   status?: Status
   /** raw CSS variables: an escape hatch, tied to the app's current token names */
   tokens?: Record<string, string>
@@ -32,6 +30,8 @@ export type Draft = {
   cssFile?: string
   /** the stylesheet's text, once the host has read and checked it */
   css?: string
+  /** how the desktop app draws messages and tool rows, laid over Prism's own; false for the app's own */
+  style?: StyleOverride | false
 }
 
 export type Parsed = { draft?: Draft; errors: string[]; warnings: string[] }
@@ -114,11 +114,6 @@ export const parseTheme = (raw: unknown): Parsed => {
   if (raw.panelColor !== undefined) {
     if (isHex(raw.panelColor)) d.panelColor = String(raw.panelColor).toLowerCase(); else warnings.push('panelColor: ignored (a #rrggbb colour)')
   }
-  if (raw.style !== undefined) {
-    const s = parseStyle(raw.style)
-    if (s.style) d.style = s.style
-    warnings.push(...s.warnings)
-  }
   if (raw.status !== undefined) {
     const s = raw.status
     if (isObj(s) && (['idle', 'tool', 'error', 'done'] as const).every(k => str(s[k], 80))) {
@@ -135,6 +130,10 @@ export const parseTheme = (raw: unknown): Parsed => {
       }
       if (Object.keys(d.tokens).length) warnings.push('tokens: raw app variables can stop working when Claude Desktop updates')
     }
+  }
+  if (raw.style !== undefined) {
+    const st = parseStyle(raw.style, { errors, warnings })
+    if (st !== undefined) d.style = st
   }
   if (raw.css !== undefined) { if (str(raw.css, 120) && FILE.test(raw.css)) d.cssFile = raw.css; else errors.push('css: a file name beside the theme') }
   return errors.length ? { errors, warnings } : { draft: d, errors, warnings }
@@ -166,7 +165,8 @@ export const finalize = (id: string, lookup: (id: string) => Draft | undefined):
     theme: {
       id, name: merged.name ?? id, tagline: merged.tagline ?? '', palette: pal, variants: merged.variants,
       font: merged.font, radius: merged.radius, background: merged.background, media: merged.media,
-      panels: merged.panels, panelColor: merged.panelColor, style: merged.style, status: merged.status, tokens: merged.tokens, css: merged.css,
+      panels: merged.panels, panelColor: merged.panelColor, status: merged.status, tokens: merged.tokens, css: merged.css,
+      style: merged.style,
     },
     errors: [],
   }

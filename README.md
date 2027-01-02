@@ -22,8 +22,9 @@ the app through its React DevTools extension slot it builds on.
 > and gradient or small SVG backgrounds. Prism will not try to get around the new check, and no longer offers to
 > install the extension; the Codex integration is unaffected.
 >
-> **Live wallpapers** give a moving backdrop on the official route. The picture is one SVG made from a wallpaper on
-> your own machine, and a GPU shader replays the motion measured from its video. It is not video playback. See
+> **Live wallpapers** give a moving backdrop on the official route: one SVG made from a wallpaper on your own machine,
+> decoded by a GPU shader. On Windows with a fast GPU it is real video, a loop of up to 8 seconds in Prism's own small
+> codec; the older player, one picture moved as the video moves, runs on more computers. See
 > [Live wallpapers](#live-wallpapers).
 
 ## Claude Desktop demos
@@ -86,7 +87,7 @@ Then, in a Code session in Claude Desktop:
 | | Official route | Extension (retired: only where already installed on a Claude Desktop before 6.28899) |
 | --- | --- | --- |
 | How | Claude Code's own theme API, `$.theme.set`, the same route as Anthropic's `theme-examples` plugin | a content script in the app's React DevTools extension slot, loaded when `REACT_PROFILE=1` |
-| What | the theme's colours, gradient backgrounds and SVG backgrounds up to 128 KB, the app's own panel glass (from `panels.style`, `panels.tint` and `panels.blur`), the light or dark hint, and a theme's `style`: message fonts, headings, bubbles and tool rows (Claude Code 2.1.354 or later) | the whole app's font and corners, stylesheets, reactions; picture, slideshow and video backgrounds; colours where the official route can't paint them |
+| What | the theme's colours, gradient backgrounds and SVG backgrounds up to 128 KB, the app's own panel glass (from `panels.style`, `panels.tint` and `panels.blur`), the light or dark hint, and the style of messages, headings and tool rows (a generic font, message boxes, corners) | exact font families, corners elsewhere, stylesheets, reactions; picture, slideshow and video backgrounds; colours where the official route can't paint them |
 | Needs | a Claude Desktop that draws themes | one install and a restart |
 
 Prism sends everything the official route can carry through it first, colours and backdrop in one call. The extension
@@ -97,6 +98,11 @@ paints the colours and the backdrop.
   (`hooks/make-colors.js`, copied unchanged from Claude Code's plugin-authoring skill), so the app works out every
   surface, border and fill from the theme's palette. When Desktop would refuse a palette for low contrast, Prism raises
   the secondary and muted text until it is accepted; if none is, the extension keeps painting that theme's colours.
+- **Style**: the desktop app draws messages, headings and tool rows from the theme. Prism derives it from the
+  palette, the font (as the nearest generic font: sans, serif, mono, code or cursive) and the corners, and a theme
+  file can override any part of it (`style`, see the make-theme skill). Every text colour Prism sets sits on an
+  opaque fill of its own, so it stays readable over a backdrop. A Claude Code that does not take `style` gets the
+  theme without it, and `/prism doctor` says so. `/prism set messages.style off` keeps the app's own look for these.
 - **Backdrops**: every shape of the call so far is supported: `scene` with `overrideColorScheme` (2.1.323 and later),
   `id` with `colorScheme` (2.1.319 and later), and `$.ui.backdrop` (earlier).
 
@@ -108,7 +114,7 @@ paints the colours and the backdrop.
 | `/prism use <id>` | switch theme, here and for every new session (a pick in the `/prism` strip does the same). Rules by folder or time of day still come first in new sessions |
 | `/prism bg <file>` | your own background: an SVG of at most 131,072 characters. It comes before the theme's own background and live wallpaper. For a picture or video, ask Claude to "make a live wallpaper" from it |
 | `/prism bg off` | back to the theme's own background |
-| `/prism motion off`, `/prism motion on` | a live wallpaper holds still on its picture, or moves again |
+| `/prism motion off`, `/prism motion on` | a live wallpaper holds still on its picture, or moves again (in Claude Desktop also **Pause wallpaper** / **Play wallpaper** beside the prompt) |
 | `/prism set` | list every adjustable part, its value and its range (see below) |
 | `/prism set <key> <value>` | change one, e.g. `/prism set panels.blur 0` |
 | `/prism reset <key>`, `/prism reset all` | back to the defaults |
@@ -137,8 +143,9 @@ They apply on top of whichever theme is on, and stay when you switch themes.
 | `background.fit` | cover, contain | the theme's | fill the window, or show the whole picture |
 | `background.interval` | 5–3600 s | the theme's | seconds per picture in a slideshow |
 | `text.halo` | 0–20 px | 8 | glow around text over a background (0 turns it off) |
-| `messages.style` | theme, off | theme | fonts, bubbles and tool rows a theme brings; `off` keeps the app's own |
-| `live.page` | on, hd, off | off | live wallpapers read from a still page of Braille glyphs. Windows and a fast GPU: on a slow one the page shows as coloured dots, so set it back to `off`. `hd` plays the sharper 1920 x 1140 picture of a wallpaper that has one (the converter makes it on Windows unless told `--hd off`), in a window of about 1200 x 750 or more, and is `on` for the others. `on` plays the usual picture, in about 1100 x 700 or more; a wallpaper made before this needs `repack.mjs` (in the converter's `scripts/`) once. In a smaller window only a flat colour shows until the window is made larger |
+| `messages.style` | theme, off | theme | the theme's fonts, message boxes and tool rows, drawn by the desktop app; `off` keeps the app's own |
+| `live.player` | video, warp | video | how a live wallpaper moves. `video` plays the loop as real video where a wallpaper has it (`<id>-video.svg`, made by the converter on Windows) and uses the warp player for the others. `warp` always uses the older player: one picture, moved as the video moves. See [Live wallpapers](#live-wallpapers) for which to choose |
+| `live.page` | on, hd, off | off | the warp player's picture, read from a still page of Braille glyphs. Windows and a fast GPU: on a slow one the page shows as coloured dots, so set it back to `off`. `hd` plays the sharper 1920 x 1140 picture of a wallpaper that has one (the converter makes it on Windows unless told `--hd off`), in a window of about 1200 x 750 or more, and is `on` for the others. `on` plays the usual picture, in about 1100 x 700 or more; a wallpaper made before this needs `repack.mjs` (in the converter's `scripts/`) once. In a smaller window only a flat colour shows until the window is made larger |
 | `reactions` | on, off | on | composer glow while a tool runs, shake on errors, edge glow while waiting |
 
 Shortcuts: `/prism glass`, `blur`, `panels`, `dim`, `fit` and `every` set `panels.tint`, `panels.blur`,
@@ -170,6 +177,8 @@ after you approve it. Or write one yourself: a theme is a JSON file in
 }
 ```
 
+A theme can also say how the desktop app draws messages, headings and tool rows (`"style"`: fonts, sizes, message
+boxes with colours, gradients or drawn fills, borders, corners, a slight tilt, up to four rules that take turns).
 The full format, with stylesheets and the attributes they can react to, is in
 [skills/make-theme/SKILL.md](skills/make-theme/SKILL.md). [examples/](examples/) has a light/dark theme and a
 `rules.json` that picks themes by project folder and time of day (it goes in `.claude\prism-themes\`).
@@ -177,11 +186,22 @@ The full format, with stylesheets and the attributes they can react to, is in
 ### Live wallpapers
 
 Ask Claude to "make this a live wallpaper" with a video (or a picture). The `make-live-wallpaper` skill runs a
-converter in stages (probe, keyframe, loop, motion, layers, light, encode, theme), shows you a report with pictures
+converter in stages (probe, keyframe, loop, motion, layers, light, encode, video, theme), shows you a report with pictures
 after each one so a wrong loop or motion can be fixed before the encode, and, when you say so, installs the result as your default theme. It
 needs Node 22+ and ffmpeg. The stages can also be run by hand; see
 [skills/make-live-wallpaper/SKILL.md](skills/make-live-wallpaper/SKILL.md) and the top of its `scripts/pipeline.mjs`.
 What goes wrong and why (GPU cost, redraws, restarts): [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
+
+There are two players, chosen with `/prism set live.player`:
+
+| | `video` (default) | `warp` |
+| --- | --- | --- |
+| What moves | real video: everything in the clip, also things that appear or change colour | one picture, bent as the video moves; what the picture does not show cannot appear |
+| Starts | after one to two minutes of one plain colour, with a thin line at the bottom that fills; about a minute after switching sessions | a blurred preview at once, sharp after about 14 s |
+| Needs | Windows with the Microsoft YaHei font, a fast graphics card, a window of 740 x 500 or more | the usual picture runs on any GPU that runs Desktop's shaders; the sharper `live.page hd` needs Windows and a fast one |
+
+A wallpaper made before 0.14.0 has no video page and keeps the warp player until it is converted again. How the codec
+works and what was measured: [tools/video-codec/README.md](tools/video-codec/README.md).
 
 Secondary and muted text always keep a WCAG AA contrast (4.5:1) against the theme's background, whatever the palette.
 

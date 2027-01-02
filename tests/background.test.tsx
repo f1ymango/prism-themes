@@ -1,6 +1,8 @@
 import { expect, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
+import { prism } from './kit'
 
-type Args = Parameters<Parameters<typeof test>[1]>
+type Args = Parameters<TestBody>
 const HOME = 'C:\\Users\\t'
 const PRISM = `${HOME}\\.claude\\prism-themes`
 const svg = (id: string) => `<svg xmlns="http://www.w3.org/2000/svg"><rect id="${id}"/></svg>`
@@ -15,6 +17,11 @@ const FILES: Record<string, string> = {
   [`${PRISM}\\live\\pond-key.svg`]: svg('POND'),
   [`${PRISM}\\live\\koi-hd.svg`]: svg('SHARP').replace('<rect', '<desc>#516e6a</desc><rect'),
   [`${PRISM}\\live\\koi-page.svg`]: svg('PAGE').replace('<rect', '<desc>#516e6a</desc><rect'),
+  [`${PRISM}\\themes\\lake.json`]: JSON.stringify({
+    schema: 2, id: 'lake', name: 'Lake', palette: { bg: '#11332d', text: '#e4f2ea', accent: '#ef8a4a' },
+  }),
+  [`${PRISM}\\live\\lake-key.svg`]: svg('LAKE'),
+  [`${PRISM}\\live\\lake-video.svg`]: svg('VIDEO').replace('<rect', '<desc>#516e6a</desc><rect'),
   'C:\\pics\\mine.svg': svg('MINE'),
   // Claude Desktop's own data folder, so Prism finds the slot the extension used to go in
   'C:\\a\\Claude\\config.json': '{}',
@@ -32,6 +39,7 @@ async function start($: Args[0], on: Args[1], gate: { wait?: () => Promise<void>
   const win = (p: string) => p.replace(/\//g, '\\')
   const under = (p: string) => Object.keys(FILES).filter(f => f.startsWith(`${win(p)}\\`))
   const ran: string[] = []
+  const timers: { ms: number; ring: () => void }[] = []
   on('command.register', () => ({ value: { command: 'prism' } }))
   on('session.version', () => ({ value: { version: '2.1.354', base: '2.1.354' } }))
   on('clock.now', () => ({ value: Date.UTC(2026, 11, 22, 12) }))
@@ -60,9 +68,11 @@ async function start($: Args[0], on: Args[1], gate: { wait?: () => Promise<void>
     const ext = /"PRISM_FILE":"[^"]*\.(\w+)"/.exec(call)?.[1] ?? ''
     return { value: { exitCode: 0, stdout: HEAD[ext] ?? '', stderr: '' } } as never
   })
-  for (const n of ['ui.log', 'ui.status', 'ui.toast', 'ui.invalidate', 'clock.after', 'clock.every']) on(n as 'ui.log', () => ({ value: undefined }))
+  for (const n of ['ui.log', 'ui.status', 'ui.toast', 'ui.invalidate', 'clock.every']) on(n as 'ui.log', () => ({ value: undefined }))
+  // a wait ends when the test says so; the work is done once this resolves
+  on('clock.after', (_, e) => new Promise(done => timers.push({ ms: e.ms, ring: () => done({ value: undefined }) })) as never)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  const run = async (args: string) => ((await $.command.run({ command: 'prism', args })) as { text?: string }).text ?? ''
+  const run = async (args: string) => ((await $.command.run(prism(args))) as { text?: string }).text ?? ''
   const drawn = async () => {
     const tree = await $.ui.render({
       component: 'Backdrop', surface: 'desktop', requestId: 'backdrop',
@@ -70,7 +80,11 @@ async function start($: Args[0], on: Args[1], gate: { wait?: () => Promise<void>
     } as never)
     return /id=\\"([A-Z]+)\\"/.exec(JSON.stringify(tree))?.[1] ?? 'nothing'
   }
-  return { run, drawn, stored, ran }
+  const tree = async (surface = 'desktop') => JSON.stringify(await $.ui.render({
+    component: 'Backdrop', surface, requestId: 'backdrop',
+    props: { scene: scenes.at(-1)!, plugin: 'prism-themes', glass: false },
+  } as never))
+  return { run, drawn, stored, ran, tree, timers, scenes }
 }
 
 test('/prism bg: your own SVG is drawn over a live wallpaper, and bg off brings the live one back', async ($, on) => {
@@ -154,4 +168,36 @@ test('live.page hd: the 1920 x 1140 page through its own shader, and the usual o
   FILES[`${PRISM}\\live\\koi-hd.svg`] = hd
   await run('use pond')
   expect(await drawn()).toBe('POND')
+})
+
+test('live.player: a video page is played where there is one, over its flat colour first; warp keeps the keyframe player', async ($, on) => {
+  const { run, drawn, tree, timers, scenes } = await start($, on)
+  await run('use lake')
+  expect(scenes.at(-1)).toBe('prism-live-lake-start')
+  const first = await tree()
+  expect(first.includes('live-video')).toBe(true)
+  expect(first.includes('#516e6a')).toBe(true)
+  expect(first.includes('VIDEO')).toBe(false)
+  await tree() // drawn again: still one wait
+  const waits = () => timers.filter(t => t.ms === 12000)
+  expect(waits().length).toBe(1)
+  const settle = async () => { waits().at(-1)!.ring(); for (let i = 0; i < 300_000 && scenes.at(-1)!.endsWith('-start'); i++) await Promise.resolve() }
+  await settle()
+  expect(scenes.at(-1)).toBe('prism-live-lake')
+  expect(await drawn()).toBe('VIDEO')
+  // a change of settings does not start it again
+  await run('set panels.tint 0.2')
+  expect(scenes.at(-1)).toBe('prism-live-lake')
+  await run('set live.player warp')
+  expect(await drawn()).toBe('LAKE')
+  expect((await tree()).includes('live-key')).toBe(true)
+  // back again, it starts from its flat colour again
+  await run('reset live.player')
+  expect(scenes.at(-1)).toBe('prism-live-lake-start')
+  // another theme before the time is up: the page does not come over it
+  await tree()
+  await run('use koi')
+  waits().at(-1)!.ring()
+  for (let i = 0; i < 1000; i++) await Promise.resolve()
+  expect(await drawn()).toBe('LIVE')
 })
