@@ -255,3 +255,8 @@ export function slotsOf(ord) {
   })
   return slot
 }
+/** the widest distance between anchors, 16 at most, whose pictures find room in the slots: with 16, one length in four does not */
+export function gopFor(n) {
+  for (let g = 16; g > 3; g--) try { slotsOf(order(n, g)); return g } catch { /* the next */ }
+  throw new Error(`no order of decoding fits ${n} pictures`)
+}

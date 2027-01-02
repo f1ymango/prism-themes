@@ -35,7 +35,7 @@ for (; ; f++) {
     m.cur.run(b); if (sub < 16 * (C.TW / 32 + 2 * (C.TH / 32 - 1)) - 1) continue
   } else m.cur.run()
   for (const k of ['dbV', 'dbH', 'still', 'slotsW']) m[k].run()
-  const part = key && !halve, frame = halve ? 0 : part ? n + d : C.order(n, 16)[d - C.PARTS + 1].f, s = state(2, 2), sx = (s % 4) * 320, sy = Math.floor(s / 4) * 864; let bad = 0, first
+  const part = key && !halve, frame = halve ? 0 : part ? n + d : C.order(n, C.gopFor(n))[d - C.PARTS + 1].f, s = state(2, 2), sx = (s % 4) * 320, sy = Math.floor(s / 4) * 864; let bad = 0, first
   for (let y = 0; y < 864; y++) for (let x = 0; x < C.W; x++) { const luma = y < C.H, k = luma ? y * C.W + x : C.W * C.H + (x < C.CW ? 0 : C.CW * C.CH) + (y - C.H) * C.CW + (x % C.CW); const got = Math.round((part ? m.still.data[(y * C.W + x) * 4 + d] : m.slots.data[((sy + y) * 1280 + sx + Math.floor(x / 3)) * 4 + (x % 3)]) * 255); if (got !== want[frame * C.FS + k]) { bad++; first ??= [x, y, got, want[frame * C.FS + k]] } }
   if (bad) fails++; say(`${part ? `part ${d} of the still` : halve ? 'the still, halved' : `tick ${frame}, slot ${s}`}: ${bad} of ${C.FS} values differ${first ? `, first at ${first}` : ''}`)
   if (++done > M || fails > 1) break

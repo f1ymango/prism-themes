@@ -1,14 +1,16 @@
-// page.mjs: the video's words as a small book of letters: 48 x 27 letters a page, three colours on top of each other, half a page changing at a time.
-// Each letter is one of 4,096 simple shapes of Microsoft YaHei, so it carries 12 bits. First come 30 rows with all 4,096 in order (the player
-// learns how each looks here, at this size and with this font), then the data: column 0 is the row's number (red), a check of the row (green)
-// and a data letter (blue), the other 47 columns are data. A fixed column on the right and a fixed row at the bottom show where rounding to
+// page.mjs: the video's words as a small book of letters: 864 letters a leaf, three colours on top of each other, a leaf after the other by a style animation.
+// Each letter is one of 4,096 simple shapes of Microsoft YaHei, so it carries 12 bits. A row is 48 letters in 3 colours, a leaf 18 rows. First come 30 rows with all
+// 4,096 in order (the player learns how each looks here, at this size and with this font), then the data: column 0 is the row's number (red), a check of the row (green)
+// and a data letter (blue), the other 47 columns are data. A fixed column on the right and a fixed line at the bottom show where rounding to
 // whole pixels has put each row and column. Nothing of this shows where the picture is held still: a style animation reveals it, the ground is one plain colour.
 import fs from 'node:fs'
 import { PAGE_W } from './common.mjs'
 export const COLS = 48, VIEW = 18, AROWS = 30, PER = (3 * COLS - 2) / 2, DROWS = Math.ceil((PAGE_W + 3) / PER), ROWS = AROWS + DROWS
+// How a leaf's letters stand on the screen: a row after the other, in lines of WIDE. Squeezed letters cannot be told apart, and 48 in a line need a window 980 wide; so they need 740 x 500
+export const WIDE = 36, HIGH = COLS * VIEW / WIDE
 // The size of a letter where the app shows the page to the shader, which it draws with at most CANVAS pixels. The browser keeps about 2 MB of letter shapes: a leaf whose
 // letters need more has every one of them made again for each drawing (26 ms for one that fills a big window, 3 for this), and the app stops a page that slows the
-// window down. Under 22 the letters are too alike. A window too narrow for the leaf gets taller letters instead, one too low wider ones
+// window down. Only a window smaller than 740 x 500 gets squeezed letters, which may not be read
 export const LETTER = 20, CANVAS = 1428840
 // Before the first leaf the app compiles the player and enlarges its canvas in steps, for about 2 s: the letters must be learnt after that
 export const WAIT = 2.4, FIRST = 0.5, TURN = 0.27, LAG = 0.034, CYCLES = 16 // seconds before the first leaf, for each leaf with the alphabet, for each of the others; from one colour of it to the next; times through
@@ -48,7 +50,7 @@ export function pageRows(words) {
 
 export function pageSvg(words, colour) {
   if (!/^#[0-9a-f]{6}$/.test(colour)) throw new Error(`not a colour: ${colour}`)
-  const rows = pageRows(words), glyph = v => (v < 0 ? String.fromCharCode(v < -1 ? SOLID : BLANK) : ALPHABET[v]), W = COLS * 10, H = VIEW * 10, line = (x, w, n) => Array.from({ length: n }, (_, i) => `M${x} ${+(i * 10 + 8.6).toFixed(1)}h${w}`).join('')
+  const rows = pageRows(words), glyph = v => (v < 0 ? String.fromCharCode(v < -1 ? SOLID : BLANK) : ALPHABET[v]), W = WIDE * 10, H = HIGH * 10, line = (x, w, n) => Array.from({ length: n }, (_, i) => `M${x} ${+(i * 10 + 8.6).toFixed(1)}h${w}`).join('')
   const leaves = []; for (let r = 0; r < ROWS; r += VIEW) leaves.push(rows.slice(r, r + VIEW))
   // the leaves with the alphabet turn as a whole; after them each colour turns by itself. Three groups come first, so the texts after them count red, green, blue
   const whole = Math.ceil(AROWS / VIEW), from = WAIT + whole * FIRST, all = whole * FIRST + TURN * (leaves.length - whole) + 2 * LAG + 0.03, sign = String.fromCharCode(SOLID)
@@ -62,9 +64,9 @@ export function pageSvg(words, colour) {
     `@keyframes d{${SHIFTS.map(([x, y], i) => `${+(100 * i / SHIFTS.length).toFixed(1)}%{translate:${x}px ${y}px}`).join('')}}` +
     `g{visibility:hidden}#v>g{animation:a ${s(all)} calc(${s(FIRST)}*sibling-index() + ${s(WAIT - FIRST - all)}) steps(1) ${CYCLES + 1} forwards}#v>text{animation:b ${s(all)} ${after(0)} steps(1) ${CYCLES + 1} forwards}#v>text:nth-child(3n+2){animation-delay:${after(1)}}#v>text:nth-child(3n){animation-delay:${after(2)}}` +
     `#v{animation:d ${s(all * SHIFTS.length)} ${s(WAIT)} steps(1) ${CYCLES / SHIFTS.length}}rect{fill:${colour};animation:c ${s(WAIT + all * CYCLES)}}g #c{animation:c ${s(WAIT + all * CYCLES)}}</style><rect width="100%" height="100%"/><g id="w">` +
-    `<path id="p" fill="none" d="${line(0, W, VIEW)}"/><path id="q" fill="none" d="${line(W, 10, VIEW)}M0 ${H + 8.6}h${W}"/><g id="v">`
+    `<path id="p" fill="none" d="${line(0, W, HIGH)}"/><path id="q" fill="none" d="${line(W, 10, HIGH)}M0 ${H + 8.6}h${W}"/><g id="v">`
   leaves.forEach((q, k) => { const t = [0, 1, 2].map(l => `<text><textPath href="#p">${q.map(r => r[l].map(glyph).join('')).join('')}</textPath></text>`).join(''); svg += k < whole ? `<g>${t}</g>${k === whole - 1 ? '<g/>'.repeat(3 - whole) : ''}` : t })
-  svg += `<g id="c"><text><textPath href="#q">${sign.repeat(VIEW + COLS)}</textPath></text></g>`
+  svg += `<g id="c"><text><textPath href="#q">${sign.repeat(HIGH + WIDE)}</textPath></text></g>`
   return svg + '</g></g></svg>'
 }
 

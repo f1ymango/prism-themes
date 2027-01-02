@@ -1,7 +1,7 @@
 // make-player.mjs <out.ts>: writes the shader that plays a video page (constants and tables come from common.mjs)
 import { writeFileSync } from 'node:fs'
 import * as C from './common.mjs'
-import { COLS, VIEW, AROWS, DROWS, PER, LETTER } from './page.mjs'
+import { COLS, VIEW, WIDE, HIGH, AROWS, DROWS, PER, LETTER } from './page.mjs'
 import { readFileSync } from 'node:fs'
 const { F8 } = C
 const TAPS = [...F8, ...C.F4.map(f => [0, 0, ...f, 0, 0])].flat() // rows 0-3 luma quarters, 4-11 chroma eighths, 8 taps from -3
@@ -15,7 +15,7 @@ const TURNS = 16 * (C.TW / 32 + 2 * (C.TH / 32 - 1)), PART = C.PRE + TURNS, LAST
 const ALPHA = JSON.parse(readFileSync(new URL('./alphabet.json', import.meta.url)))
 while (ALL.length % 4) ALL.push(0)
 const WAVES = ALL.length / 4; ALL.push(...ALPHA.use.map(u => u[0]), ...ALPHA.use.map(u => u[1]), ...ALPHA.ns.map(v => +(1 / v).toPrecision(4)))
-const WR = Math.ceil((C.PAGE_W + 3) / 512), WIN = 9, LR = 3 * COLS, ND = ALPHA.D / 4, FE = WIN * LR * ND, PICK = FE + 2 * WIN, KEPT = 16 * Math.ceil((2 * WIN * LR + VIEW + COLS) / 16) // rows of words; the page's rows looked at in one frame; values of all their letters
+const WR = Math.ceil((C.PAGE_W + 3) / 512), WIN = 9, LINES = WIN * COLS / WIDE, LR = 3 * COLS, ND = ALPHA.D / 4, FE = WIN * LR * ND, PICK = FE + 2 * WIN, KEPT = 16 * Math.ceil((2 * WIN * LR + HIGH + WIDE) / 16) // rows of words; the page's rows looked at in one frame; values of all their letters
 const own = Array.from({ length: ND }, (_, t) => `  const own${t} = D.at(inD(n * ${ND} + ${t}))\n`).join(''), apartAll = Array.from({ length: ND }, (_, t) => `apart(own${t}, ${t})`).join(' + ')
 const rowsUp = Math.ceil(C.PAGE_W / 2048)
 const deb = (name, src, vert) => `
@@ -116,7 +116,7 @@ const numAt = (i: number) => {
 const cosAt = (i: number) => numAt(${TAPS.length} + i)
 const tanAt = (i: number) => numAt(${TAPS.length} + ${COS.length} + i)
 
-// --- the page: leaves of ${VIEW} rows, ${COLS} letters in 3 colours a row; ${WIN} rows are read in a frame, so all in ${VIEW / WIN}. A row of the book is always in the same row of what is read ---
+// --- the page: leaves of ${VIEW} rows, ${COLS} letters in 3 colours a row, on the screen ${HIGH} lines of ${WIDE}; ${WIN} rows are read in a frame, so all in ${VIEW / WIN}. A row of the book is always in the same row of what is read ---
 const RED = ${(255 / 156).toFixed(5)}
 const GREEN = ${(255 / 90).toFixed(5)}
 const inD = (k: number) => vec2(mod(k, ${C.SLN}), floor((k + 0.5) / ${C.SLN}))
@@ -126,19 +126,21 @@ const three = (c: vec4, l: number) => (l < 0.5 ? c.r : l < 1.5 ? c.g : c.b)
 const letterAt = (j: number, l: number, c: number) => Q.at(inQ(${WIN * LR} + j * ${LR} + l * ${COLS} + c)).x
 /** the first of the rows read in this frame */
 const band = () => ${WIN} * mod(frame, ${VIEW / WIN})
+/** the first of the ${LINES} lines on the screen that hold them: ${WIDE} letters each, a row after the other */
+const lines = () => ${LINES} * mod(frame, ${VIEW / WIN})
 /** the mean light of box (x, y), 8 x 8 a letter; each row is read where the screen's whole pixels put it */
 function boxLight(x: number, y: number): vec4 {
   const j = floor((y + 0.5) / 8)
-  const rule = x > ${COLS * 8 - 0.5} || j > ${WIN - 0.5}
-  const down = rule ? 0 : clamp(Q.at(inQ(${2 * WIN * LR} + band() + j)).x, -0.03, 0.03)
-  const right = rule ? 0 : clamp(Q.at(inQ(${2 * WIN * LR + VIEW} + floor((x + 0.5) / 8))).x, -0.03, 0.03)
-  const row = j > ${WIN - 0.5} ? ${VIEW - WIN} : band()
+  const rule = x > ${WIDE * 8 - 0.5} || j > ${LINES - 0.5}
+  const down = rule ? 0 : clamp(Q.at(inQ(${2 * WIN * LR} + lines() + j)).x, -0.03, 0.03)
+  const right = rule ? 0 : clamp(Q.at(inQ(${2 * WIN * LR + HIGH} + floor((x + 0.5) / 8))).x, -0.03, 0.03)
+  const row = j > ${LINES - 0.5} ? ${HIGH - LINES} : lines()
   // the page is no larger than its letters need, in the upper left corner: as in page.mjs
   // one point of the window size is one pixel of the page as the app draws it, also in a big window, whose size it gives scaled down
   const letter = ${LETTER}
-  const wide = min(letter * max(1, (letter * ${VIEW + 1}) / size.y), size.x / ${COLS + 1})
+  const wide = min(letter * max(1, (letter * ${HIGH + 1}) / size.y), size.x / ${WIDE + 1})
   const across = wide / size.x
-  const along = min((letter * letter) / wide / size.y, 1 / ${VIEW + 1})
+  const along = min((letter * letter) / wide / size.y, 1 / ${HIGH + 1})
   // 4 x 4 looks a box: the app may enlarge the page up to 1.5 times, and with 3 x 3 thin strokes fall between them
   let s = vec4(0)
   for (const b of range(4)) for (const a of range(4)) s = vec4(s + scene.sample(vec2(((x + (a + 0.5) / 4) / 8 + right) * across, 1 - (row + (y + (b + 0.5) / 4) / 8 + down) * along)))
@@ -151,7 +153,7 @@ function offset(k: number, down: boolean): vec4 {
   for (let i = 0; i < 8; i++) for (let side = 0; side < 4; side++) {
     const x = down ? 2 * side : i
     const y = down ? i : 2 * side
-    const c = acc.at(vec2(x + (down ? ${COLS * 8} : k * 8), ${WR} + y + (down ? k : ${WIN}) * 8)).b
+    const c = acc.at(vec2(x + (down ? ${WIDE * 8} : k * 8), ${WR} + y + (down ? k : ${LINES}) * 8)).b
     n = n + c
     m = m + c * (i + 0.5)
   }
@@ -171,8 +173,8 @@ function pageWord(i: number, old: vec4): vec4 {
   const lo = l2 > 2.5 ? letterAt(j, 2, 0) : letterAt(j, l2, 1 + d - ${COLS - 1} * l2)
   return vec4(floor(hi / 16) / 255, (mod(hi, 16) * 16 + floor(lo / 256)) / 255, mod(lo, 256) / 255, 1)
 }
-const acc: Buffer = buffer({ size: [512, ${WR + WIN * 8 + 8}], filter: 'nearest' }, q =>
-  ctl.at(vec2(1, 31)).x > 0.5 ? acc.at(q.cell) : q.cell.y > ${WR - 0.5} ? (q.cell.x > ${COLS * 8 + 7.5} ? vec4(0) : boxLight(q.cell.x, q.cell.y - ${WR})) : pageWord(q.cell.y * 512 + q.cell.x, acc.at(q.cell)))
+const acc: Buffer = buffer({ size: [512, ${WR + LINES * 8 + 8}], filter: 'nearest' }, q =>
+  ctl.at(vec2(1, 31)).x > 0.5 ? acc.at(q.cell) : q.cell.y > ${WR - 0.5} ? (q.cell.x > ${WIDE * 8 + 7.5} ? vec4(0) : boxLight(q.cell.x, q.cell.y - ${WR})) : pageWord(q.cell.y * 512 + q.cell.x, acc.at(q.cell)))
 const at = (s: number): Int => word(acc.at(vec2(s - floor(s / 512) * 512, floor(s / 512))))
 const num = (s: number) => signed(at(s))
 function seenCell(cx: number, cy: number): vec4 {
@@ -208,25 +210,31 @@ function look(n: number, t: number): vec4 {
   const j = floor((n + 0.5) / ${LR})
   const l = floor((n - ${LR} * j + 0.5) / ${COLS})
   const c = n - ${LR} * j - ${COLS} * l
+  // where it stands on the screen
+  const line = floor((j * ${COLS} + c + 0.5) / ${WIDE})
+  const left = 8 * (j * ${COLS} + c - ${WIDE} * line)
   const u = NUMS.at(${WAVES} + t)
   const w = NUMS.at(${WAVES + ND} + t)
   let s = vec4(0)
   for (let y = 0; y < 8; y++) {
     const h = waves(w, (2 * y + 1) * 0.19634954)
-    for (let x = 0; x < 8; x++) s = vec4(s + waves(u, (2 * x + 1) * 0.19634954) * h * (255 * three(acc.at(vec2(c * 8 + x, ${WR} + j * 8 + y)), l)))
+    for (let x = 0; x < 8; x++) s = vec4(s + waves(u, (2 * x + 1) * 0.19634954) * h * (255 * three(acc.at(vec2(left + x, ${WR} + line * 8 + y)), l)))
   }
   return vec4(s * NUMS.at(${WAVES + 2 * ND} + t))
 }
 /** which row of the alphabet row j is, -1 for none: six signs, there or not, in its first two columns. A row of data has all six, which is none of the numbers */
 function lesson(j: number): vec4 {
   let bits = 0
+  const line = floor((j * ${COLS} + 0.5) / ${WIDE})
+  const left = 8 * (j * ${COLS} - ${WIDE} * line)
   for (let c = 0; c < 2; c++) {
     let most = vec4(0)
-    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
-      const b = acc.at(vec2(c * 8 + x, ${WR} + j * 8 + y))
+    // not its edge: the letter above may reach a little into it
+    for (let y = 2; y < 7; y++) for (let x = 1; x < 7; x++) {
+      const b = acc.at(vec2(left + c * 8 + x, ${WR} + line * 8 + y))
       most = max(most, b)
     }
-    const one = (hi: number, bit: number) => (hi > 0.75 ? bit : hi < 0.06 ? 0 : 1000)
+    const one = (hi: number, bit: number) => (hi > 0.75 ? bit : hi < 0.25 ? 0 : 1000)
     bits = bits + (c < 0.5 ? 1 : 8) * (one(most.x, 1) + one(most.y, 2) + one(most.z, 4))
   }
   let odd = 0
@@ -312,8 +320,8 @@ function told(k: number): vec4 {
     const b = floor((k - ${KEPT} + 0.5) / ${WIN * LR})
     return b > ${VIEW / WIN - 0.5} ? vec4(0) : Q.at(inQ(abs(b - mod(frame + ${VIEW / WIN - 1}, ${VIEW / WIN})) < 0.5 ? k - ${KEPT - WIN * LR} - ${WIN * LR} * b : k))
   }
-  if (r > ${VIEW - 0.5}) return r < ${VIEW + COLS - 0.5} ? offset(r - ${VIEW}, false) : vec4(0)
-  if (r > -0.5) return r > band() - 0.5 && r < band() + ${WIN - 0.5} ? offset(r - band(), true) : Q.at(inQ(k))
+  if (r > ${HIGH - 0.5}) return r < ${HIGH + WIDE - 0.5} ? offset(r - ${HIGH}, false) : vec4(0)
+  if (r > -0.5) return r > lines() - 0.5 && r < lines() + ${LINES - 0.5} ? offset(r - lines(), true) : Q.at(inQ(k))
   let g = vec4(0, 1000000000, 0, 0)
   for (let i = 0; i < 8; i++) {
     const o = D.at(inD(${PICK} + n * 8 + i))
@@ -1306,7 +1314,15 @@ export default shader({
       g = clamp((l - 0.213249 * cb - 0.532909 * cr) / 255, 0, 1)
       b = clamp((l + 2.112402 * cb) / 255, 0, 1)
     }
-    if (v.debug < 0.5 || q.uv.y < 0.82 || st.x > 2.5) return vec4(r, g, b, 1)
+    if (st.x > 2.5) return vec4(r, g, b, 1)
+    if (v.debug < 0.5) {
+      // while it loads: a thin line along the bottom, half of it the page, then the letters, then the still
+      const got = ctl.at(vec2(7, 31))
+      const far = st.x < 0.5 ? got.x * 0.5 : st.x < 1.5 ? 0.5 + got.y * 0.2 : 0.7 + got.y * 0.3
+      const glow = q.uv.y > 0.005 ? 0 : q.uv.x < far ? 0.4 : 0.1
+      return vec4(r + (1 - r) * glow, g + (1 - g) * glow, b + (1 - b) * glow, 1)
+    }
+    if (q.uv.y < 0.82) return vec4(r, g, b, 1)
     // progress, reaching below the title bar: words read (green); then the row of the page seen now, which stands still if the page does, the letters, and the still (yellow)
     const top = q.uv.y > 0.86
     const on = q.uv.x < (top ? ctl.at(vec2(7, 31)).x : ctl.at(vec2(7, 31)).y) ? 0.8 : 0.15

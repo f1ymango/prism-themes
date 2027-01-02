@@ -218,7 +218,7 @@ if (!isMainThread) {
   })
 } else {
   // ================================================ the whole clip =====================================================
-  const [, , inp, stillIn, outBin, outYuv] = process.argv, n = +(E.N ?? 96), gop = +(E.GOP ?? 16), budget = +(E.KB ?? (C.PAGE_W * 3 - 100) / 1000) * 8000, lv = (E.LV ?? '0.5,0.7,1.05,1.4,1.75,2.2').split(',').map(Number)
+  const [, , inp, stillIn, outBin, outYuv] = process.argv, n = +(E.N ?? 96), gop = +(E.GOP ?? C.gopFor(n)), budget = +(E.KB ?? (C.PAGE_W * 3 - 100) / 1000) * 8000, lv = (E.LV ?? '0.5,0.7,1.05,1.4,1.75,2.2').split(',').map(Number)
   const file = readFileSync(inp), all = n + C.PARTS, src = new SharedArrayBuffer(all * FS), rec = new SharedArrayBuffer(all * FS), s8 = new Uint8Array(src), r8 = new Uint8Array(rec); s8.set(file.subarray(0, n * FS))
   { // the still, cut into its parts
     const b = readFileSync(stillIn), go = (w, h, di, si) => { for (let p = 0; p < C.PARTS; p++) for (let y = 0; y < h; y++) { const i = si + ((p >> 1) * h + y) * 2 * w + (p & 1) * w; s8.set(b.subarray(i, i + w), (n + p) * FS + di + y * w) } }
@@ -242,11 +242,24 @@ if (!isMainThread) {
       if ([...starts.values()].flat().length <= C.SLN) return
     }
   }
+  // the player places only so many coefficients and blocks a draw: a picture with more gets a coarser step of its own. True when all fit
+  const coarser = new Map(), stepOf = (o, b) => Math.max(16, Math.round(b * lv[o.level] * (coarser.get(o.f) ?? 1) * 16))
+  function fits(res) {
+    let ok = true
+    for (const o of pics) {
+      const { ev } = res.get(o.f), draws = o.part < 0 ? 1 : C.PRE; let items = 0, blocks = 0
+      for (let j = 0; j < ev.length; j++) { if (ev[j] < 0) { j++; continue } const c = ev[j] >> 4; if (c >= C.C_LEV && c < C.C_PART) items++; else if (c >= C.C_CBF && c < C.C_MASK) blocks++ }
+      const over = Math.max(items / (C.MAXC * draws), blocks / (C.MAXB * draws)); if (over <= 1) continue
+      ok = false; coarser.set(o.f, (coarser.get(o.f) ?? 1) * over * 1.05); if (o.part >= 0) settled = false
+      if (E.VERBOSE) console.log(`  picture ${o.f}: ${items} coefficients, ${blocks} blocks, too many for its draws; step x ${coarser.get(o.f).toFixed(2)}`)
+    }
+    return ok
+  }
   /** codes the pictures of a list whose references are there or in it */
   function pass(list, base, res) {
     return new Promise((ok, no) => {
       const left = new Set(list), idle = [...pool], has = r => r <= 0 || res.has(r); let todo = list.length
-      const kick = () => { for (const o of left) { if (!idle.length) return; if (has(o.r0) && has(o.r1)) { left.delete(o); const w = idle.pop(); w.removeAllListeners(); w.on('error', no); w.once('message', m => { m.per = m.rows.map((a, i) => lettersIn(m.ev, a, m.rows[i + 1] ?? m.ev.length)); res.set(o.f, m); idle.push(w); if (!--todo) ok(); else kick() }); w.postMessage({ ...o, qmap, starts: starts.get(o.f), cost: costs, step16: Math.max(16, Math.round(base * lv[o.level] * 16)), slot: slots.get(o.f) ?? -1, s0: slots.get(o.r0), s1: slots.get(o.r1) }) } } }
+      const kick = () => { for (const o of left) { if (!idle.length) return; if (has(o.r0) && has(o.r1)) { left.delete(o); const w = idle.pop(); w.removeAllListeners(); w.on('error', no); w.once('message', m => { m.per = m.rows.map((a, i) => lettersIn(m.ev, a, m.rows[i + 1] ?? m.ev.length)); res.set(o.f, m); idle.push(w); if (!--todo) ok(); else kick() }); w.postMessage({ ...o, qmap, starts: starts.get(o.f), cost: costs, step16: stepOf(o, base), slot: slots.get(o.f) ?? -1, s0: slots.get(o.r0), s1: slots.get(o.r1) }) } } }
       kick()
     })
   }
@@ -264,17 +277,17 @@ if (!isMainThread) {
     const size = o => { const { ev } = res.get(o.f); let b = 0; for (let i = 0; i < ev.length; i++) if (ev[i] < 0) { b -= ev[i]; i++ } else { const q = cdfs[ev[i] >> 4].cdf, s = ev[i] & 15; b -= Math.log2((q[s + 1] - q[s]) / 256) } return b }
     return { bits: bits + tb + C.TB * 24 + [...starts.values()].flat().length * 8, still: parts.reduce((a, o) => a + size(o), 0), tb, rawBits, cdfs, size }
   }
-  const t0 = Date.now(), forStill = budget * +(E.STILL ?? 0.69); let base = +(E.BASE ?? 40), baseV = +(E.BASEV ?? 30), res = new Map(), tab
-  const tries = +(E.TRIES ?? 6)
-  for (let i = 0; i < tries; i++) {
+  const t0 = Date.now(), forStill = budget * +(E.STILL ?? 0.69); let base = +(E.BASE ?? 40), baseV = +(E.BASEV ?? 30), res = new Map(), tab, fit
+  const tries = +(E.TRIES ?? 6) // and up to 6 more while the result does not fit the page
+  for (let i = 0; i < tries + 6; i++) {
     if (!settled) { await pass(parts, base, res); C.halve(r8, n * FS, 0); C.buildRef(r8, 0, new Uint8Array(ref).subarray(slots.get(0) * C.REFSIZE, (slots.get(0) + 1) * C.REFSIZE)) }
     for (const o of inter) res.delete(o.f)
-    await pass(inter, baseV, res); tab = tables(res)
+    await pass(inter, baseV, res); tab = tables(res); fit = fits(res)
     if (E.VERBOSE) console.log(`  steps ${base.toFixed(2)}, ${baseV.toFixed(2)} -> ${(tab.bits / 8000).toFixed(1)} KB, the still ${(tab.still / 8000).toFixed(1)}, ${((Date.now() - t0) / 1000).toFixed(0)} s`)
-    if (i > 1 && tab.bits <= budget && tab.bits > budget * 0.985) break
-    if (i === tries - 1) break
-    const video = tab.bits - tab.still, off = tab.still / forStill; if (i > 0 && Math.abs(off - 1) < 0.02) settled = true; else base *= off ** 1.1; cut(res)
-    baseV *= (video / (budget * 0.993 - (settled ? tab.still : forStill))) ** 0.75
+    if (fit && tab.bits <= budget && ((i > 1 && tab.bits > budget * 0.985) || i >= tries - 1)) break
+    if (i === tries + 5) { fit = fit && tab.bits <= budget; break }
+    const video = tab.bits - tab.still, off = tab.still / forStill; if (i > 0 && fit && Math.abs(off - 1) < 0.02) settled = true; else base *= off ** 1.1; cut(res)
+    baseV *= (video / (budget * (i < tries - 1 ? 0.993 : 0.98) - (settled ? tab.still : forStill))) ** 0.75
   }
   for (const w of pool) w.terminate()
   writeFileSync(E.PRIOUT ?? pri, JSON.stringify(Array.from(costs)))
@@ -285,11 +298,11 @@ if (!isMainThread) {
   if (!E.QUIET) for (const l in by) console.log(`   level ${l}: ${by[l].n} pictures, ${(by[l].b / 8000 / by[l].n).toFixed(2)} KB each, ${db(by[l].m / by[l].n)} dB, skip ${(100 * by[l].skip / by[l].n).toFixed(0)}%`)
   if (outYuv) writeFileSync(outYuv, r8)
   if (E.NOPAGE) process.exit()
-  if (tab.bits <= budget) {
-    const words = makeWords({ n, ord, pics, res, tab, qmap, starts, steps: pics.map(o => Math.max(16, Math.round((o.part < 0 ? baseV : base) * lv[o.level] * 16))) })
+  if (fit) {
+    const words = makeWords({ n, ord, pics, res, tab, qmap, starts, steps: pics.map(o => stepOf(o, o.part < 0 ? baseV : base)) })
     writeFileSync(outBin, Buffer.from(words.flatMap(w => [w >> 16, w >> 8 & 255, w & 255])))
     let sum = [0, 0, 0]; for (let i = 0; i < W * 570; i++) sum[0] += r8[i]; for (let c = 0; c < 2; c++) for (let i = 0; i < CW * 285; i++) sum[c + 1] += r8[W * H + c * CW * CH + i]
     const [y, u, v] = [(sum[0] / (W * 570) - 16) * 1.16438, sum[1] / (CW * 285) - 128, sum[2] / (CW * 285) - 128], hex = v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')
     writeFileSync(outBin.replace(/\.bin$/, '') + '-video.svg', pageSvg(words, `#${hex(y + 1.79274 * v)}${hex(y - 0.21325 * u - 0.53291 * v)}${hex(y + 2.1124 * u)}`))
-  } else console.log('   over the page: nothing written; raise BASE, BASEV or TRIES')
+  } else { console.log('   over the page or over a draw: nothing written; raise BASE, BASEV or TRIES'); process.exitCode = 1 }
 }
