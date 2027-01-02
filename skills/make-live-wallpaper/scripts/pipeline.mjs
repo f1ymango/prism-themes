@@ -327,8 +327,8 @@ const run = {
    Windows: Settings > Accessibility > Visual effects > Animation effects: On (Claude's Motion setting: System).
 4. Quit Claude Desktop fully (right-click the tray icon > Quit), start it again, and pick the theme with /prism use ${st.id}.
 
-What to expect: ${existsSync(join(st.dir, 'live', `${st.id}-video.svg`)) ? `one plain colour with a thin line at the bottom for about a minute, then the video plays. It needs Windows and a fast
-GPU: if the colour stays, /prism set live.player warp plays the keyframe instead. With that one, ` : ''}a blurred preview appears within a second, the sharp picture draws in a few seconds later, then it
+What to expect: ${existsSync(join(st.dir, 'live', `${st.id}-video.svg`)) ? `a blurred picture with a thin line at the bottom for about a minute, then the video plays. It needs Windows and a fast
+GPU: if it stays blurred, /prism set live.player warp plays the keyframe instead. With that one, ` : ''}a blurred preview appears within a second, the sharp picture draws in a few seconds later, then it
 moves (a ${loopS.toFixed(1)} s loop). If you restart Desktop quickly, the wallpaper can take up to about 5 minutes to
 come back: Claude Desktop pauses wallpapers for a while after an unclean stop, and Prism redraws it when that ends.
 /prism startlog shows what happened at start-up, if something looks wrong.
@@ -388,7 +388,7 @@ function install(st, force, asDefault) {
   const copied = files.filter(([d, f]) => !lines.includes(`${d}/${f} was already there, unchanged`)).map(([d, f]) => `${d}/${f}`)
   const def = asDefault ? setDefault(home, st.id, stamp) : `The default theme was left as it is (--default off).`
   return { summary: [copied.length ? `Copied into ${home}: ${copied.join(', ')}.` : `Nothing to copy: ${home} already has this theme.`, ...lines, def, `Now in Claude Desktop: type /prism reload, then /prism use ${st.id}. Windows needs Transparency effects and Animation effects on (Settings).`, ...(existsSync(join(st.dir, 'live', `${st.id}-hd.svg`)) ? [`For the HD picture${existsSync(join(st.dir, 'live', `${st.id}-video.svg`)) ? ' of the warp player' : ''}, once: /prism set live.page hd (needs a fast GPU; /prism set live.page off if it shows dots or a flat colour).`] : []),
-    ...(existsSync(join(st.dir, 'live', `${st.id}-video.svg`)) ? ['It plays as video: one plain colour with a thin line at the bottom for about a minute first. If the colour stays for more than 3 minutes, this computer or font cannot play it: /prism set live.player warp uses the keyframe.'] : []), 'If you set panels.color yourself, /prism reset panels.color lets each theme use its own.'] }
+    ...(existsSync(join(st.dir, 'live', `${st.id}-video.svg`)) ? ['It plays as video: a blurred picture with a thin line at the bottom for about a minute first. If it stays blurred for more than 3 minutes, this computer or font cannot play it: /prism set live.player warp uses the keyframe.'] : []), 'If you set panels.color yourself, /prism reset panels.color lets each theme use its own.'] }
 }
 /** the theme new sessions start with: rules.json, the old one kept beside it; a file that cannot be read is left alone */
 function setDefault(home, id, stamp) {

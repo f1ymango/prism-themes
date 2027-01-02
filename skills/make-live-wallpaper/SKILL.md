@@ -64,8 +64,8 @@ wallpaper, with `/prism set live.page hd` (and off with `/prism set live.page of
 instead of the picture).
 
 On Windows the loop is also coded as real video (2 to 4 minutes on 16 threads), and that is what Prism plays by default. It
-needs a fast graphics card: on a computer without one add `--video off`. Tell the person that a wallpaper then starts with
-one plain colour for one to two minutes, again for about a minute after each switch of sessions, and that `/prism set
+needs a fast graphics card: on a computer without one add `--video off`. Tell the person that a wallpaper then starts as
+a blurred picture for one to two minutes, again for about a minute after each switch of sessions, and that `/prism set
 live.player warp` plays the keyframe instead, which starts in seconds.
 
 ## 5. Install, with the person's OK
@@ -87,7 +87,7 @@ The theme brings its own side panel colour. If the person set `panels.color` the
 
 Then the person types `/prism reload` (Prism finds a new theme only after it) and `/prism use <id>` (a pick there also becomes the default), and on Windows has
 Transparency effects and Animation effects on (Settings). The video shows after one to two minutes of
-one plain colour with a thin line at the bottom; with the warp player the sharp picture draws a few seconds after a blurred
+a blurred picture with a thin line at the bottom; with the warp player the sharp picture draws a few seconds after a blurred
 preview; after a quick restart it can take up to about 5 minutes (Desktop pauses wallpapers after an
 unclean stop). If it still looks wrong, `/prism startlog` shows what happened at start-up. While visible, a live
 wallpaper keeps the GPU busy (about half of an integrated GPU). `/prism motion off` holds it still and
