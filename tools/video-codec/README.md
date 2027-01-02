@@ -153,5 +153,8 @@ A clip only shrunk to 960 x 570 and enlarged again (cubic) has VMAF 82 (Zhuang) 
   was not; up to 8,700 points into 240 x 72 never showed, even at 0.25. The first players lost a third of their list and the whole block map
   to this: a grey picture with only the residue moving. The same passes in plain WebGL on the same card lost nothing. `sim.mjs` now stops
   when a draw goes over, and prints how much of its cover each draw used.
+- A remainder can be wrong: graphics cards divide by multiplying with a rounded 1 / n, and 47 x (1 / 47) is a little below 1, so `mod(47, 47)` is 47. Loops of 41, 42, 47, 48, 55,
+  56, 61, 62, 82, 83, 84, 94 or 95 pictures therefore fell apart into blocks when they started over (0.14.0 and 0.15.0). The player now uses `wrap()` for every number that is no
+  power of two, `make-player.mjs` refuses `mod` there, and `shim.mjs` divides the same way. Test a page over several loops, not only its first pictures.
 - A shader that flashes is stopped, its Svg shows, and no shader starts for at least 60 seconds. Never show a store that empties
   between pictures as it is.
