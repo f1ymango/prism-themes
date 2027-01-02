@@ -39,8 +39,10 @@ export const SETTINGS: SettingDef[] = [
     help: 'glow around text over a background, for readability (0 turns it off)' },
   { key: 'messages.style', spec: { type: 'choice', choices: ['theme', 'off'] }, fallback: 'theme',
     help: 'the theme\'s fonts, message boxes and tool rows, drawn by the desktop app; off keeps the app\'s own' },
+  { key: 'live.player', spec: { type: 'choice', choices: ['video', 'warp'] }, fallback: 'video',
+    help: 'how a live wallpaper moves. video: real video, where a wallpaper has it (<id>-video.svg); one plain colour for about a minute first, each time it starts. Needs Windows and a fast GPU. warp: one picture, moved; starts in seconds' },
   { key: 'live.page', spec: { type: 'choice', choices: ['off', 'on', 'hd'] }, fallback: 'off',
-    help: 'live wallpapers read from a still page. hd: the 1920 x 1140 picture where a wallpaper has one (<id>-hd.svg), in a window of about 1200 x 750 or more; on: the usual picture, about 1100 x 700 or more. Both need Windows and a fast GPU' },
+    help: 'the warp player\'s picture, read from a still page. hd: the 1920 x 1140 picture where a wallpaper has one (<id>-hd.svg), in a window of about 1200 x 750 or more; on: the usual picture, about 1100 x 700 or more. Both need Windows and a fast GPU' },
   { key: 'reactions', spec: { type: 'choice', choices: ['on', 'off'] }, fallback: 'on',
     help: 'composer glow while a tool runs, shake on errors, edge glow while waiting for you' },
 ]

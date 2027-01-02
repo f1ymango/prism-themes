@@ -193,7 +193,32 @@ const pageColour = (source: string): PageColour | undefined => {
   const m = /<desc>#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})<\/desc>/.exec(source)
   return m ? { red: parseInt(m[1]!, 16) / 255, green: parseInt(m[2]!, 16) / 255, blue: parseInt(m[3]!, 16) / 255 } : undefined
 }
-let liveScene: { scene: string; source: string; id: string; native: boolean; generic: boolean; key: boolean; page?: PageColour; hd?: boolean } | undefined
+let liveScene: { scene: string; source: string; id: string; native: boolean; generic: boolean; key: boolean; page?: PageColour; hd?: boolean; video?: 'start' | 'page' } | undefined
+/**
+ * A video page (<id>-video.svg, tools/video-codec) starts in two steps. Desktop adds up the pauses while a page turns and
+ * stops its shader for good at a total, and compiling the player alone makes most of them. So the player first runs over
+ * a still Svg of the page's flat colour, for COMPILE_MS from its first drawing, and only then gets the page.
+ */
+const COMPILE_MS = 12000
+/** the video (theme and redraw) whose player has had its time to compile */
+let videoReady: string | undefined
+let videoWait: { scene: string; timer: unknown } | undefined
+const videoKey = (id: string) => `${id}|${liveRedraw}`
+function startVideo($: EngineInterface, scene: string, id: string) {
+  if (videoWait?.scene === scene) return
+  stopTimer(videoWait?.timer)
+  videoWait = {
+    scene,
+    timer: $.clock.after(COMPILE_MS, () => {
+      videoWait = undefined
+      if (liveScene?.scene !== scene) return
+      videoReady = videoKey(id)
+      void applyTheme($, id).catch(() => undefined)
+    }),
+  }
+}
+/** A still Svg of one colour: what shows where a page would be seen as dots or letters. */
+const flatSvg = (c: PageColour) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 9" preserveAspectRatio="none"><rect width="16" height="9" fill="#${(['red', 'green', 'blue'] as const).map(k => Math.round(c[k] * 255).toString(16).padStart(2, '0')).join('')}"/></svg>`
 /** /prism native on|off: play the live wallpaper from <id>-native.svg, an Svg that moves by itself (no shader). */
 let native = false
 /** /prism livedebug on|off: the live player (hooks/live.ts) draws what it reads from the data strip on top. */
@@ -228,19 +253,27 @@ function probeSvg(n: number): string {
     `<rect width="${n}" height="${h}" fill="#202020"/>${body}</svg>`
 }
 /**
- * The live Svg for a theme: <id>-native.svg when native motion is on; else <id>-key.svg (keyframe and motion both as
+ * The live Svg for a theme: <id>-native.svg when native motion is on; else <id>-video.svg (the loop as coded video,
+ * played by hooks/live-video.ts) on Windows unless live.player is warp; else <id>-key.svg (keyframe and motion both as
  * data, played by hooks/live-key.ts); else <id>-live.svg (picture + its motion in a data strip, hooks/live.ts); else
- * <id>.svg for a theme with its own motion module. The last three work for any theme.
+ * <id>.svg for a theme with its own motion module. All but the last work for any theme.
  */
-async function findLive($: EngineInterface, id: string): Promise<{ source: string; generic: boolean; key?: boolean; page?: PageColour; hd?: boolean } | undefined> {
+async function findLive($: EngineInterface, id: string): Promise<{ source: string; generic: boolean; key?: boolean; page?: PageColour; hd?: boolean; video?: boolean } | undefined> {
   if (native) {
     const own = LIVE_THEMES.has(id) ? await loadLive($, id, true) : undefined
     return own ? { source: own, generic: false } : undefined
   }
+  const s = await loadSettings($)
+  // the video page is set in a font only Windows has
+  if (discovery.os === 'windows' && choice(s, 'live.player') !== 'warp') {
+    const source = await loadLive($, `${id}-video`)
+    const page = source && pageColour(source)
+    if (source && page) return { source, generic: true, key: true, page, video: true }
+  }
   // a still page, when asked for (/prism set live.page on|hd): hd is <id>-hd.svg, 1920 x 1140, or else as `on` the page of
   // the usual keyframe. Its dots are Windows' own font. A render hook learns neither the window's size nor whether the
   // shader runs, so which one fits this computer is the person's choice.
-  const asked = discovery.os === 'windows' ? choice(await loadSettings($), 'live.page') : 'off'
+  const asked = discovery.os === 'windows' ? choice(s, 'live.page') : 'off'
   for (const kind of asked === 'hd' ? ['hd', 'page'] : asked === 'on' ? ['page'] : []) {
     const source = await loadLive($, `${id}-${kind}`)
     const page = source && pageColour(source)
@@ -572,8 +605,9 @@ async function applyTheme($: EngineInterface, id: string) {
   } else if (probeCells) {
     scene = PROBE_SCENE
   } else if (t && live) {
-    scene = sceneName(native ? 'native' : 'live', liveRedraw ? `${t.id}-r${liveRedraw}` : t.id)
-    nextLive = { scene, source: live.source, id: t.id, native, generic: live.generic, key: live.key === true, page: live.page, hd: live.hd }
+    const video = !live.video ? undefined : videoReady === videoKey(t.id) ? 'page' : 'start'
+    scene = sceneName(native ? 'native' : 'live', `${t.id}${liveRedraw ? `-r${liveRedraw}` : ''}${video === 'start' ? '-start' : ''}`)
+    nextLive = { scene, source: live.source, id: t.id, native, generic: live.generic, key: live.key === true, page: live.page, hd: live.hd, video }
   } else {
     const source = own ?? (await officialSource($, await themeMedia($, t)))
     if (source) {
@@ -593,6 +627,8 @@ async function applyTheme($: EngineInterface, id: string) {
   styleState = !t ? 'none' : choice(s, 'messages.style') === 'off' ? 'off' : styleTaken === false ? 'older' : 'none'
   officialSvg = nextSvg
   liveScene = nextLive
+  // another look in between: the next start of a video gets its time to compile again
+  if (!liveScene?.video || videoReady !== videoKey(liveScene.id)) videoReady = undefined
   if (scene || colors || style) {
     const res = await guard($, 'backdrop', () => setOfficialLook($, { colors, scene, glass, scheme: schemeFor(t), style }), 'note')
     if (liveScene) startNote($, `backdrop ${scene}: ${!res ? 'failed' : res.isDrawn ? 'drawn' : `not drawn (${res.reason ?? '?'})`}`)
@@ -1112,10 +1148,14 @@ export const register: Register = on => {
       if (liveScene.native) return <Svg source={liveSource(liveScene.source)} alt={alt} />
       if (liveScene.page) {
         const c = liveScene.page
-        const hex = (['red', 'green', 'blue'] as const).map(k => Math.round(c[k] * 255).toString(16).padStart(2, '0')).join('')
         // with no shader the page would show as dots: its flat colour instead
-        if (!('Shader' in els)) return <Svg source={`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 9" preserveAspectRatio="none"><rect width="16" height="9" fill="#${hex}"/></svg>`} alt="Your background" />
+        if (!('Shader' in els)) return <Svg source={flatSvg(c)} alt="Your background" />
         const { Shader } = els
+        if (liveScene.video) {
+          const starting = liveScene.video === 'start'
+          if (starting) startVideo($, scene, liveScene.id)
+          return <Shader module="./live-video.ts" values={{ debug: liveDebug ? 1 : 0, hold: motionOff ? 1 : 0, ...c }}><Svg source={liveSource(starting ? flatSvg(c) : liveScene.source)} alt={alt} /></Shader>
+        }
         if (liveScene.hd) return <Shader module="./live-hd.ts" values={{ debug: liveDebug ? 1 : 0, hold: motionOff ? 1 : 0, ...c }}><Svg source={liveSource(liveScene.source)} alt={alt} /></Shader>
         return <Shader module="./live-page.ts" values={{ debug: liveDebug ? 1 : 0, hold: motionOff ? 1 : 0, ...c }}><Svg source={liveSource(liveScene.source)} alt={alt} /></Shader>
       }

@@ -13,14 +13,16 @@
 //   --motion-v1 on|off      --quick on|off (encode fast with a fixed quantiser, for checking; off for the real thing)
 //   --hd on|off             (on, the default on Windows: also encode the 1920 x 1140 keyframe, live/<id>-hd.svg, which /prism set live.page hd
 //                            plays; about twice as long again. Windows and a fast GPU)
+//   --video on|off          (on, the default on Windows: also code the loop as real video, live/<id>-video.svg, which Prism plays
+//                            unless /prism set live.player warp. Windows and a fast GPU; a clip of 2 s or more)
 //   --layers auto|off|mask  (auto: find parts that move over what is behind them; mask: use work/layers/mask.png as
 //                            painted by hand)
 //   --light auto|off        (auto: add a brightness term for light the motion cannot draw, when it pays for its words)
 //
-// Stages: probe -> keyframe -> frames -> loop -> motion -> layers -> light -> encode -> theme   (then install, only
-// when asked)
+// Stages: probe -> keyframe -> frames -> loop -> motion -> layers -> light -> encode -> video -> theme   (then install,
+// only when asked)
 // Each writes its files under <dir>/work, its log to <dir>/logs/<stage>.log, and a section of <dir>/REPORT.md with
-// pictures in <dir>/report/ to check by eye. A still picture skips frames, loop and motion (it gets no motion).
+// pictures in <dir>/report/ to check by eye. A still picture skips frames, loop and motion (it gets no motion, and no video).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, copyFileSync, statSync, createWriteStream, unlinkSync } from 'node:fs'
 import { join, resolve, dirname, extname, basename, relative } from 'node:path'
@@ -32,8 +34,9 @@ import { makeDefault } from './rules.mjs'
 import { paneColour } from './panes.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const STAGES = ['probe', 'keyframe', 'frames', 'loop', 'motion', 'layers', 'light', 'encode', 'theme']
-const DEFAULTS = { name: null, loop: 'auto', max: 40, 'motion-words': 1008, 'motion-v1': 'off', layers: 'auto', light: 'auto', quick: 'off', hd: process.platform === 'win32' ? 'on' : 'off' } // only Windows plays the HD picture
+const CONVERT = join(here, '..', '..', '..', 'tools', 'video-codec', 'convert.mjs')
+const STAGES = ['probe', 'keyframe', 'frames', 'loop', 'motion', 'layers', 'light', 'encode', 'video', 'theme']
+const DEFAULTS = { name: null, loop: 'auto', max: 40, 'motion-words': 1008, 'motion-v1': 'off', layers: 'auto', light: 'auto', quick: 'off', hd: process.platform === 'win32' ? 'on' : 'off', video: process.platform === 'win32' ? 'on' : 'off' } // only Windows plays the HD picture and the video
 const MW = 320, MH = 190, FPS = 12, S = MW * MH
 const CROP = "crop='min(iw,ih*800/475)':'min(ih,iw*475/800)'"
 
@@ -85,8 +88,8 @@ const save = (dir, st) => writeFileSync(statePath(dir), JSON.stringify(st, null,
 const hash = v => createHash('sha1').update(JSON.stringify(v)).digest('hex').slice(0, 12)
 
 // What each stage reads: the options it uses and the stages before it. A stage is stale when this changes.
-const USES = { probe: [], keyframe: [], frames: ['max'], loop: ['loop'], motion: ['motion-words', 'motion-v1'], layers: ['layers', 'motion-words'], light: ['light'], encode: ['quick', 'hd'], theme: ['name'] }
-const UP = { probe: [], keyframe: ['probe'], frames: ['probe'], loop: ['frames'], motion: ['loop'], layers: ['keyframe', 'motion'], light: ['motion', 'layers'], encode: ['keyframe', 'motion', 'layers', 'light'], theme: ['encode'] }
+const USES = { probe: [], keyframe: [], frames: ['max'], loop: ['loop'], motion: ['motion-words', 'motion-v1'], layers: ['layers', 'motion-words'], light: ['light'], encode: ['quick', 'hd'], video: ['video', 'quick'], theme: ['name'] }
+const UP = { probe: [], keyframe: ['probe'], frames: ['probe'], loop: ['frames'], motion: ['loop'], layers: ['keyframe', 'motion'], light: ['motion', 'layers'], encode: ['keyframe', 'motion', 'layers', 'light'], video: ['probe'], theme: ['encode'] }
 function fingerprint(st, s) {
   const inputStamp = st.input && existsSync(st.input) ? statSync(st.input).mtimeMs + ':' + statSync(st.input).size : 'missing'
   const maskP = join(st.dir, 'work', 'layers', 'mask.png')
@@ -266,6 +269,29 @@ const run = {
     return { summary: [`Encoded${quick ? ' quickly (--quick on: for checking only; run with --quick off for the real theme)' : ''}: ${(statSync(svgP).size / 1e6).toFixed(2)} MB, ${psnr.toFixed(2)} dB against the keyframe, decodes exactly.`, ...(hd ? [`And at 1920 x 1140 (live/${st.id}-hd.svg, for /prism set live.page hd): ${hdPsnr.toFixed(2)} dB, decodes exactly; preview-hd.png shows it.`] : []), 'decoded.png is what Desktop will show (full size: preview.png). Compare it with keyframe.png.'], images: ['decoded.png'], facts: { psnr, quick, ...(hd ? { hdPsnr } : {}) } }
   },
 
+  // the loop once more, as real video with one sharp still (tools/video-codec). It finds its own loop in the clip. The
+  // keyframe plays without it, so a clip it cannot do is said and leaves the rest standing
+  async video(st, { log }) {
+    const svg = join(st.dir, 'live', `${st.id}-video.svg`), png = R(st, 'video.png'), skip = why => ({ summary: [why], skipped: true })
+    for (const f of [svg, png]) if (existsSync(f)) unlinkSync(f) // from an earlier run
+    if ((st.options.video ?? DEFAULTS.video) !== 'on') return skip('No video page, as asked (--video off; off by default outside Windows).')
+    if (isStill(st)) return skip('A still picture: no video page.')
+    if (facts(st).dur < 2) return skip('Shorter than 2 s: no video page.')
+    if (st.options.quick === 'on') return skip('No video page in a quick check (--quick on).')
+    tools()
+    console.log('  coding the loop as video: 2 to 4 minutes on 16 threads, longer with fewer...')
+    const out = W(st, 'video')
+    let text
+    try { text = await runLogged(log, process.execPath, [CONVERT, st.input, st.id, `out=${out}`], { what: 'convert.mjs', stage: 'video', env: { FFMPEG: FF, FFPROBE: FP } }) }
+    catch (e) { return skip(`No video page; the keyframe player shows this wallpaper instead. ${(e.hint ?? e.message).replace(/\s+/g, ' ')} Try again with --from video.`) }
+    copyFileSync(join(out, `${st.id}-video.svg`), svg); copyFileSync(join(out, `${st.id}-video.png`), png)
+    const said = text.split('\n').map(l => l.replace(/^ *\d+ s  /, '').trim()).filter(Boolean), done = /(\d+) pictures.*(VMAF|PSNR) ([\d.]+)/.exec(said.at(-1)) ?? []
+    return {
+      summary: [`The loop as video (live/${st.id}-video.svg): ${done[1]} pictures, ${done[2]} ${done[3]} against the clip, decodes exactly.`, ...said.filter(l => /^(the clip is|loop found|no part of|this clip is HDR)/.test(l)).map(l => l[0].toUpperCase() + l.slice(1) + (l.endsWith('.') ? '' : '.')), 'video.png: three moments of the loop as Desktop will show them.'],
+      images: ['video.png'], facts: { pictures: +done[1], kind: done[2], score: +done[3] },
+    }
+  },
+
   async theme(st) {
     // palette from the decoded keyframe: background from the darkest/lightest quarter, accent from the most colourful
     const fin = readFileSync(join(st.dir, 'preview.png.rgb'))
@@ -294,14 +320,15 @@ const run = {
 
 1. Install Prism: in Claude Desktop, add the prism-themes plugin (see its README).
 2. Copy the two folders here into your Prism folder, %USERPROFILE%\\.claude\\prism-themes\\ (macOS: ~/.claude/prism-themes/)
-     live\\${st.id}-key.svg    -> ...\\prism-themes\\live\\
+     live\\*.svg    -> ...\\prism-themes\\live\\
      themes\\${st.id}.json and themes\\${bgFile}    -> ...\\prism-themes\\themes\\
    (or, with this pipeline: node pipeline.mjs install <this folder>)
 3. Windows: Settings > Personalization > Colors > Transparency effects: On.
    Windows: Settings > Accessibility > Visual effects > Animation effects: On (Claude's Motion setting: System).
 4. Quit Claude Desktop fully (right-click the tray icon > Quit), start it again, and pick the theme with /prism use ${st.id}.
 
-What to expect: a blurred preview appears within a second, the sharp picture draws in a few seconds later, then it
+What to expect: ${existsSync(join(st.dir, 'live', `${st.id}-video.svg`)) ? `one plain colour with a thin line at the bottom for about a minute, then the video plays. It needs Windows and a fast
+GPU: if the colour stays, /prism set live.player warp plays the keyframe instead. With that one, ` : ''}a blurred preview appears within a second, the sharp picture draws in a few seconds later, then it
 moves (a ${loopS.toFixed(1)} s loop). If you restart Desktop quickly, the wallpaper can take up to about 5 minutes to
 come back: Claude Desktop pauses wallpapers for a while after an unclean stop, and Prism redraws it when that ends.
 /prism startlog shows what happened at start-up, if something looks wrong.
@@ -312,7 +339,7 @@ come back: Claude Desktop pauses wallpapers for a while after an unclean stop, a
 }
 
 // --- report ------------------------------------------------------------------------------------------------------
-const TITLES = { probe: 'Probe: what the file is', keyframe: 'Keyframe: the picture', frames: 'Frames: motion samples', loop: 'Loop: how long one cycle is', motion: 'Motion: what moves and how', layers: 'Layers: parts that move on their own', light: 'Light: brightness changes', encode: 'Encode: the keyframe codec', theme: 'Theme: colours and files', install: 'Install' }
+const TITLES = { probe: 'Probe: what the file is', keyframe: 'Keyframe: the picture', frames: 'Frames: motion samples', loop: 'Loop: how long one cycle is', motion: 'Motion: what moves and how', layers: 'Layers: parts that move on their own', light: 'Light: brightness changes', encode: 'Encode: the keyframe codec', video: 'Video: the loop as real video', theme: 'Theme: colours and files', install: 'Install' }
 function writeReport(st) {
   const L = [`# ${st.options.name ?? st.id}: conversion report`, '', `Wallpaper: \`${st.input}\`  `, `Options: ${Object.entries(st.options).map(([k, v]) => `${k} ${v ?? '(default)'}`).join(', ')}`, '']
   for (const s of [...STAGES, 'install']) {
@@ -346,7 +373,7 @@ function install(st, force, asDefault) {
   if (!existsSync(dirname(home))) throw new Problem(`${dirname(home)} does not exist, so there is nowhere to put Prism's folder.`, 'Install Claude Desktop and the prism-themes plugin first, then run install again.')
   const fresh = !existsSync(home)
   const bgFile = JSON.parse(readFileSync(join(st.dir, 'themes', `${st.id}.json`), 'utf8')).background.file
-  const files = [['live', `${st.id}-key.svg`], ...['page', 'hd'].map(k => `${st.id}-${k}.svg`).filter(f => existsSync(join(st.dir, 'live', f))).map(f => ['live', f]), ['themes', `${st.id}.json`], ['themes', bgFile]]
+  const files = [['live', `${st.id}-key.svg`], ...['page', 'hd', 'video'].map(k => `${st.id}-${k}.svg`).filter(f => existsSync(join(st.dir, 'live', f))).map(f => ['live', f]), ['themes', `${st.id}.json`], ['themes', bgFile]]
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19), lines = fresh ? ["Made Prism's folder (the prism-themes plugin must be installed for the theme to show)"] : []
   for (const [d, f] of files) {
     mkdirSync(join(home, d), { recursive: true })
@@ -356,9 +383,12 @@ function install(st, force, asDefault) {
     if (existsSync(to)) { const bak = `${to}.bak-${stamp}`; copyFileSync(to, bak); lines.push(`kept the old ${d}/${f} as ${basename(bak)}`) }
     copyFileSync(join(st.dir, d, f), to)
   }
+  const oldVideo = join(home, 'live', `${st.id}-video.svg`)
+  if (!existsSync(join(st.dir, 'live', `${st.id}-video.svg`)) && existsSync(oldVideo)) lines.push(`${oldVideo} from an earlier install is still there and plays before the new keyframe: move it away, or /prism set live.player warp`)
   const copied = files.filter(([d, f]) => !lines.includes(`${d}/${f} was already there, unchanged`)).map(([d, f]) => `${d}/${f}`)
   const def = asDefault ? setDefault(home, st.id, stamp) : `The default theme was left as it is (--default off).`
-  return { summary: [copied.length ? `Copied into ${home}: ${copied.join(', ')}.` : `Nothing to copy: ${home} already has this theme.`, ...lines, def, `Now in Claude Desktop: type /prism reload, then /prism use ${st.id}. Windows needs Transparency effects and Animation effects on (Settings).`, ...(existsSync(join(st.dir, 'live', `${st.id}-hd.svg`)) ? ['For the HD picture, once: /prism set live.page hd (needs a fast GPU; /prism set live.page off if it shows dots or a flat colour).'] : []), 'If you set panels.color yourself, /prism reset panels.color lets each theme use its own.'] }
+  return { summary: [copied.length ? `Copied into ${home}: ${copied.join(', ')}.` : `Nothing to copy: ${home} already has this theme.`, ...lines, def, `Now in Claude Desktop: type /prism reload, then /prism use ${st.id}. Windows needs Transparency effects and Animation effects on (Settings).`, ...(existsSync(join(st.dir, 'live', `${st.id}-hd.svg`)) ? [`For the HD picture${existsSync(join(st.dir, 'live', `${st.id}-video.svg`)) ? ' of the warp player' : ''}, once: /prism set live.page hd (needs a fast GPU; /prism set live.page off if it shows dots or a flat colour).`] : []),
+    ...(existsSync(join(st.dir, 'live', `${st.id}-video.svg`)) ? ['It plays as video: one plain colour with a thin line at the bottom for about a minute first. If the colour stays for more than 3 minutes, this computer or font cannot play it: /prism set live.player warp uses the keyframe.'] : []), 'If you set panels.color yourself, /prism reset panels.color lets each theme use its own.'] }
 }
 /** the theme new sessions start with: rules.json, the old one kept beside it; a file that cannot be read is left alone */
 function setDefault(home, id, stamp) {
@@ -436,7 +466,7 @@ function setOptions(st) {
     if (!(k in DEFAULTS)) throw new Problem(`Unknown option --${k}.`, `Options: ${Object.keys(DEFAULTS).map(k => '--' + k).join(', ')}.`)
     if (k === 'loop' && !/^(auto|whole|\d+(\.\d+)?)$/.test(v)) throw new Problem(`--loop ${v} is not a loop length.`, 'Give seconds (e.g. 8 or 7.5), auto, or whole.')
     if ((k === 'max' || k === 'motion-words') && !(+v > 0)) throw new Problem(`--${k} needs a positive number.`, '')
-    if ((k === 'quick' || k === 'hd' || k === 'motion-v1') && !['on', 'off'].includes(v)) throw new Problem(`--${k} is on or off.`, '')
+    if ((k === 'quick' || k === 'hd' || k === 'video' || k === 'motion-v1') && !['on', 'off'].includes(v)) throw new Problem(`--${k} is on or off.`, '')
     if (k === 'layers' && !['auto', 'off', 'mask'].includes(v)) throw new Problem(`--layers is auto, off or mask.`, '')
     if (k === 'light' && !['auto', 'off'].includes(v)) throw new Problem(`--light is auto or off.`, '')
     st.options[k] = k === 'max' || k === 'motion-words' ? +v : v

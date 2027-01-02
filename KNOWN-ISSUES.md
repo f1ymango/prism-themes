@@ -15,7 +15,8 @@ over, so it starts playing by itself.
 **Every session switch redraws the wallpaper from scratch.**
 The backdrop is mounted with the session id as its key, so switching sessions tears down the player and starts a new
 one, and shaders keep no state between players. The live keyframe is collected and decoded again: a blurred preview
-after about half a second, the sharp picture after about 14 s. *No workaround.*
+after about half a second, the sharp picture after about 14 s. The video player has to read its page again and shows one
+plain colour for about a minute. *Workaround:* `/prism set live.player warp` if you switch sessions often.
 
 **A live wallpaper costs GPU time while it is visible, even when held still.**
 About half of an integrated GPU (Intel UHD) or about 12% of a discrete one, plus copy traffic when the display hangs
@@ -46,6 +47,11 @@ its last frame scaled. It is correct again on release.
 Desktop's rules.
 
 ## In Prism's live wallpapers
+
+**The video player shows one plain colour and never starts.** It needs a fast graphics card, Windows with the Microsoft
+YaHei font and a window of 740 x 500 or more, and Prism cannot tell whether its shader runs. A thin line along the bottom
+fills while it loads; one to two minutes is normal. Desktop also stops a wallpaper for good when the window stutters too
+much while the page is read, and starts no shader for 5 minutes after that. *Workaround:* `/prism set live.player warp`.
 
 **When no shader runs, the bare Svg shows a flat colour with a blinking grid of cells top left.** The cells are the
 data channel (16.5 s of changes, then 20 s still, repeating). Desktop shows the bare Svg when it refuses or stops a

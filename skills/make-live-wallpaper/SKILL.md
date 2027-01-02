@@ -41,6 +41,7 @@ Read tool) before the encode, so a wrong loop, motion or outline is caught befor
 | layers | `report/layers.png` (each part that moves on its own, tinted, outline white); `report/layers-compare.png` (real, one field, layered at the parts' largest move: what is beside a part should stay straight in the third) | an outline that misses part of the thing or takes in background: paint over `work/layers/mask.png` (black = background, the part's colour = the part, keep 1280 x 760; offer to do it with the person, or let them use any paint program), then `run <folder> --layers mask`. A part found where nothing should move on its own, or layers making it worse: `--layers off`. The stage drops the layers by itself when one field given the same words draws the parts as well (the report's "inside the parts" line); a painted mask is never dropped |
 | light | `report/light.png` (the middle of the loop: real, motion only, motion and light); the moving error with and without it | light is a brightness change on a coarse grid, for sweeping light, glare and shadows that a warp cannot draw; it is kept only when it pays for its words, with one motion field or with layers. If it looks wrong (a part flickering dark or bright): `--light off` |
 | encode | `report/decoded.png` against `keyframe.png`; "decodes exactly" | a mismatch is a codec bug: stop, keep the folder, report it |
+| video | `report/video.png`: three moments of the loop as real video; the score against the clip | this stage finds its own loop, whatever `--loop` says: a clip of 8 s or less that loops is used whole, else the best 7 to 8 s. If it says no part of the clip ends as it begins, a 0.7 s fade shows: trim the clip and make a new project. `--video off` leaves it out. If it could not make a page it says why, and the keyframe is used |
 | theme | the colours, and the side panel colour picked from the picture's sides | `run <folder> --name "..."`; colours can be changed in `themes/<id>.json` by hand (`panelColor` is the side panels': keep it dark, or Desktop makes them solid). A project made before 0.12.2 gets its panel colour with `run <folder> --from theme` |
 
 Changing an option reruns only the stages that use it and the ones after. `node $S/pipeline.mjs status "<folder>"`
@@ -62,6 +63,11 @@ computer without a fast graphics card, which cannot play it, add `--hd off`. The
 wallpaper, with `/prism set live.page hd` (and off with `/prism set live.page off`, if coloured dots or a flat colour show
 instead of the picture).
 
+On Windows the loop is also coded as real video (2 to 4 minutes on 16 threads), and that is what Prism plays by default. It
+needs a fast graphics card: on a computer without one add `--video off`. Tell the person that a wallpaper then starts with
+one plain colour for one to two minutes, again for about a minute after each switch of sessions, and that `/prism set
+live.player warp` plays the keyframe instead, which starts in seconds.
+
 ## 5. Install, with the person's OK
 
 Installing writes into the person's Prism folder and makes the theme their default, so ask first, unless they already
@@ -80,8 +86,9 @@ The theme brings its own side panel colour. If the person set `panels.color` the
 `/prism reset panels.color`.
 
 Then the person types `/prism reload` (Prism finds a new theme only after it) and `/prism use <id>` (a pick there also becomes the default), and on Windows has
-Transparency effects and Animation effects on (Settings). The sharp picture draws a few seconds after a
-blurred preview; after a quick restart it can take up to about 5 minutes (Desktop pauses wallpapers after an
+Transparency effects and Animation effects on (Settings). The video shows after one to two minutes of
+one plain colour with a thin line at the bottom; with the warp player the sharp picture draws a few seconds after a blurred
+preview; after a quick restart it can take up to about 5 minutes (Desktop pauses wallpapers after an
 unclean stop). If it still looks wrong, `/prism startlog` shows what happened at start-up. While visible, a live
 wallpaper keeps the GPU busy (about half of an integrated GPU). `/prism motion off` holds it still and
 `/prism motion on` brings the motion back; holding still does not lower the GPU cost.

@@ -22,8 +22,9 @@ the app through its React DevTools extension slot it builds on.
 > and gradient or small SVG backgrounds. Prism will not try to get around the new check, and no longer offers to
 > install the extension; the Codex integration is unaffected.
 >
-> **Live wallpapers** give a moving backdrop on the official route. The picture is one SVG made from a wallpaper on
-> your own machine, and a GPU shader replays the motion measured from its video. It is not video playback. See
+> **Live wallpapers** give a moving backdrop on the official route: one SVG made from a wallpaper on your own machine,
+> decoded by a GPU shader. On Windows with a fast GPU it is real video, a loop of up to 8 seconds in Prism's own small
+> codec; the older player, one picture moved as the video moves, runs on more computers. See
 > [Live wallpapers](#live-wallpapers).
 
 ## Claude Desktop demos
@@ -143,7 +144,8 @@ They apply on top of whichever theme is on, and stay when you switch themes.
 | `background.interval` | 5–3600 s | the theme's | seconds per picture in a slideshow |
 | `text.halo` | 0–20 px | 8 | glow around text over a background (0 turns it off) |
 | `messages.style` | theme, off | theme | the theme's fonts, message boxes and tool rows, drawn by the desktop app; `off` keeps the app's own |
-| `live.page` | on, hd, off | off | live wallpapers read from a still page of Braille glyphs. Windows and a fast GPU: on a slow one the page shows as coloured dots, so set it back to `off`. `hd` plays the sharper 1920 x 1140 picture of a wallpaper that has one (the converter makes it on Windows unless told `--hd off`), in a window of about 1200 x 750 or more, and is `on` for the others. `on` plays the usual picture, in about 1100 x 700 or more; a wallpaper made before this needs `repack.mjs` (in the converter's `scripts/`) once. In a smaller window only a flat colour shows until the window is made larger |
+| `live.player` | video, warp | video | how a live wallpaper moves. `video` plays the loop as real video where a wallpaper has it (`<id>-video.svg`, made by the converter on Windows) and uses the warp player for the others. `warp` always uses the older player: one picture, moved as the video moves. See [Live wallpapers](#live-wallpapers) for which to choose |
+| `live.page` | on, hd, off | off | the warp player's picture, read from a still page of Braille glyphs. Windows and a fast GPU: on a slow one the page shows as coloured dots, so set it back to `off`. `hd` plays the sharper 1920 x 1140 picture of a wallpaper that has one (the converter makes it on Windows unless told `--hd off`), in a window of about 1200 x 750 or more, and is `on` for the others. `on` plays the usual picture, in about 1100 x 700 or more; a wallpaper made before this needs `repack.mjs` (in the converter's `scripts/`) once. In a smaller window only a flat colour shows until the window is made larger |
 | `reactions` | on, off | on | composer glow while a tool runs, shake on errors, edge glow while waiting |
 
 Shortcuts: `/prism glass`, `blur`, `panels`, `dim`, `fit` and `every` set `panels.tint`, `panels.blur`,
@@ -184,11 +186,22 @@ The full format, with stylesheets and the attributes they can react to, is in
 ### Live wallpapers
 
 Ask Claude to "make this a live wallpaper" with a video (or a picture). The `make-live-wallpaper` skill runs a
-converter in stages (probe, keyframe, loop, motion, layers, light, encode, theme), shows you a report with pictures
+converter in stages (probe, keyframe, loop, motion, layers, light, encode, video, theme), shows you a report with pictures
 after each one so a wrong loop or motion can be fixed before the encode, and, when you say so, installs the result as your default theme. It
 needs Node 22+ and ffmpeg. The stages can also be run by hand; see
 [skills/make-live-wallpaper/SKILL.md](skills/make-live-wallpaper/SKILL.md) and the top of its `scripts/pipeline.mjs`.
 What goes wrong and why (GPU cost, redraws, restarts): [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
+
+There are two players, chosen with `/prism set live.player`:
+
+| | `video` (default) | `warp` |
+| --- | --- | --- |
+| What moves | real video: everything in the clip, also things that appear or change colour | one picture, bent as the video moves; what the picture does not show cannot appear |
+| Starts | after one to two minutes of one plain colour, with a thin line at the bottom that fills; about a minute after switching sessions | a blurred preview at once, sharp after about 14 s |
+| Needs | Windows with the Microsoft YaHei font, a fast graphics card, a window of 740 x 500 or more | the usual picture runs on any GPU that runs Desktop's shaders; the sharper `live.page hd` needs Windows and a fast one |
+
+A wallpaper made before 0.14.0 has no video page and keeps the warp player until it is converted again. How the codec
+works and what was measured: [tools/video-codec/README.md](tools/video-codec/README.md).
 
 Secondary and muted text always keep a WCAG AA contrast (4.5:1) against the theme's background, whatever the palette.
 
