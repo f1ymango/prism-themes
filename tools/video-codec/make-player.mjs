@@ -174,7 +174,7 @@ function pageWord(i: number, old: vec4): vec4 {
   return vec4(floor(hi / 16) / 255, (mod(hi, 16) * 16 + floor(lo / 256)) / 255, mod(lo, 256) / 255, 1)
 }
 const acc: Buffer = buffer({ size: [512, ${WR + LINES * 8 + 8}], filter: 'nearest' }, q =>
-  ctl.at(vec2(1, 31)).x > 0.5 ? acc.at(q.cell) : q.cell.y > ${WR - 0.5} ? (q.cell.x > ${WIDE * 8 + 7.5} ? vec4(0) : boxLight(q.cell.x, q.cell.y - ${WR})) : pageWord(q.cell.y * 512 + q.cell.x, acc.at(q.cell)))
+  ctl.at(vec2(1, 31)).x > 0.5 ? acc.at(q.cell) : q.cell.y > ${WR - 0.5} ? (q.cell.x > ${WIDE * 8 + 7.5} ? scene.sample(vec2(2.5 / size.x, 2.5 / size.y)) : boxLight(q.cell.x, q.cell.y - ${WR})) : pageWord(q.cell.y * 512 + q.cell.x, acc.at(q.cell)))
 const at = (s: number): Int => word(acc.at(vec2(s - floor(s / 512) * 512, floor(s / 512))))
 const num = (s: number) => signed(at(s))
 function seenCell(cx: number, cy: number): vec4 {
@@ -203,6 +203,8 @@ function readyNow(): vec4 {
   return vec4(ctl.at(vec2(1, 31)).x > 0.5 || (n > WORDS - 0.5 && whole) ? 1 : 0, n, 0, 1)
 }
 
+/** the page shows the blurred picture now, not a leaf: a green spot in the corner tells */
+const preview = () => { const c = acc.at(vec2(304, ${WR + 8})); return c.g > 0.6 && c.r < 0.4 && c.b < 0.4 }
 // --- how a letter looks ---
 const waves = (u: vec4, a: number) => vec4(cos(u.x * a), cos(u.y * a), cos(u.z * a), cos(u.w * a))
 /** four of the values of letter n of the rows looked at */
@@ -239,7 +241,7 @@ function lesson(j: number): vec4 {
   }
   let odd = 0
   for (let k = 0; k < 6; k++) odd = odd + mod(floor(bits / pow2(k)), 2)
-  const bad = bits > 63.5 || mod(odd, 2) < 0.5 || mod(bits, 32) < 0.5 || mod(bits, 32) > 30.5
+  const bad = preview() || bits > 63.5 || mod(odd, 2) < 0.5 || mod(bits, 32) < 0.5 || mod(bits, 32) > 30.5
   return vec4(bad ? -1 : mod(bits, 32) - 1, bits, 0, 1)
 }
 /** the number of row j, and 1 when all its letters fit its check */
@@ -248,7 +250,7 @@ function checked(j: number): vec4 {
   let h: Int = int(row * 7919 + 1234)
   for (let l = 0; l < 3; l++) for (let c = 1; c < ${COLS}; c++) h = int(h + int(int(letterAt(j, l, c)) * int(2 * (l * ${COLS - 1} + c) - 1)))
   h = int(h + int(int(letterAt(j, 2, 0)) * int(${6 * COLS - 5})))
-  return vec4(row, signed(int(int(h ^ (h >>> 12)) & 4095)) === letterAt(j, 1, 0) && row < ${DROWS - 0.5} ? 1 : 0, 0, 1)
+  return vec4(row, signed(int(int(h ^ (h >>> 12)) & 4095)) === letterAt(j, 1, 0) && !preview() && row < ${DROWS - 0.5} ? 1 : 0, 0, 1)
 }
 /** what the letters' store holds while the page is read */
 const learnt = (k: number) => (k < ${FE - 0.5} ? look(floor((k + 0.5) / ${ND}), k - ${ND} * floor((k + 0.5) / ${ND})) : k < ${FE + WIN - 0.5} ? checked(k - ${FE}) : k < ${FE + 2 * WIN - 0.5} ? lesson(k - ${FE + WIN}) : k < ${PICK + WIN * LR * 8 - 0.5} ? picked(k - ${PICK}) : vec4(0))
@@ -378,7 +380,7 @@ const ctl: Buffer = buffer({ size: [64, 40], float: 32, filter: 'nearest' }, q =
   if (q.cell.x > 6.5) {
     // for the progress strip: between two leaves it keeps its place, or it would blink
     const seen = D.at(inD(${FE}))
-    return vec4(ctl.at(vec2(1, 31)).y / WORDS, s.x < 0.5 ? (seen.y > 0.5 ? (seen.x * ${PER}) / WORDS : ctl.at(vec2(7, 31)).y) : s.x < 1.5 ? 1 - ctl.at(vec2(4, 31)).y / ${C.SLN} : s.y / ${LAST}, 0, 1)
+    return vec4(ctl.at(vec2(1, 31)).y / WORDS, s.x < 0.5 ? (seen.y > 0.5 ? (seen.x * ${PER}) / WORDS : ctl.at(vec2(7, 31)).y) : s.x < 1.5 ? 1 - ctl.at(vec2(4, 31)).y / ${C.SLN} : s.y / ${LAST}, 0, preview() ? 1 : ctl.at(vec2(7, 31)).w)
   }
   const N = max(frames(), 2)
   const still = s.x < 2.5
@@ -411,6 +413,8 @@ const ctl: Buffer = buffer({ size: [64, 40], float: 32, filter: 'nearest' }, q =
   return vec4(fresh ? mod(w, 8) : s.x > 2.5 ? was.x : 0, slicesLeft(), fresh ? floor(w / 8) : s.x > 2.5 ? was.z : 0, 1)
 })
 const phase = () => ctl.at(vec2(0, 31)).x
+/** there is a picture to draw: it plays, or this is the last step before, when the first one is in its slot */
+const ready = (st: vec4) => st.x > 2.5 || (st.x > 1.5 && st.y > ${LAST - 0.5})
 const lettersOn = () => phase() > 0.5 && phase() < 1.5
 const active = () => ctl.at(vec2(2, 31)).x > 0.5
 /** the tick that makes the video's first frame out of the still */
@@ -1225,6 +1229,8 @@ function going(x: number, y: number): vec2 {
 }
 // the flow below as it was for the picture before, and the way down the picture goes
 const was: Buffer = buffer({ size: [121, 73], float: 16, filter: 'linear' }, q => {
+  // while the page is read, the blurred picture, taken down whenever the page shows it; its green corner is left out
+  if (!ready(ctl.at(vec2(0, 31)))) return ctl.at(vec2(1, 31)).x < 0.5 && preview() ? scene.sample(vec2((q.cell.x + 0.5) / 121, max((q.cell.y + 0.5) / 73, 0.02))) : was.at(q.cell)
   if (phase() < 2.5) return vec4(0, 0, 1, 0)
   const o = vec4(ctl.at(vec2(6, 31)).z > 0.5 ? flow.at(q.cell) : was.at(q.cell))
   return vec4(o.x, o.y, o.z, going(q.cell.x, q.cell.y).y)
@@ -1277,11 +1283,12 @@ export default shader({
     let r = v.red
     let g = v.green
     let b = v.blue
-    if (st.x > 2.5) {
-      const x = px * ${C.W} - 0.5
-      const y = (1 - py) * 570 - 0.5
-      const at = vec2((x / 8 + 0.5) / 121, (y / 8 + 0.5) / 73)
-      const m0 = was.sample(at)
+    const drawn = ready(st)
+    const x = px * ${C.W} - 0.5
+    const y = (1 - py) * 570 - 0.5
+    const at = vec2((x / 8 + 0.5) / 121, (y / 8 + 0.5) / 73)
+    const m0 = was.sample(vec2(drawn ? at.x : q.uv.x, drawn ? at.y : q.uv.y))
+    if (drawn) {
       const m1 = flow.sample(at)
       // between two ticks: both pictures, each moved its part of the way, and the still's detail in between too
       const a = st.w - floor(st.w)
@@ -1314,7 +1321,13 @@ export default shader({
       g = clamp((l - 0.213249 * cb - 0.532909 * cr) / 255, 0, 1)
       b = clamp((l + 2.112402 * cb) / 255, 0, 1)
     }
-    if (st.x > 2.5) return vec4(r, g, b, 1)
+    if (drawn) return vec4(r, g, b, 1)
+    // the blurred picture, once it has been seen
+    if (ctl.at(vec2(7, 31)).w > 0.5) {
+      r = m0.r
+      g = m0.g
+      b = m0.b
+    }
     if (v.debug < 0.5) {
       // while it loads: a thin line along the bottom, half of it the page, then the letters, then the still
       const got = ctl.at(vec2(7, 31))

@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
-import { prism } from './kit'
+import { BESIDE_PROMPT, prism } from './kit'
 
 type Args = Parameters<TestBody>
 const HOME = 'C:\\Users\\t'
@@ -21,7 +21,9 @@ const FILES: Record<string, string> = {
     schema: 2, id: 'lake', name: 'Lake', palette: { bg: '#11332d', text: '#e4f2ea', accent: '#ef8a4a' },
   }),
   [`${PRISM}\\live\\lake-key.svg`]: svg('LAKE'),
-  [`${PRISM}\\live\\lake-video.svg`]: svg('VIDEO').replace('<rect', '<desc>#516e6a</desc><rect'),
+  // a video page: a flat colour, leaves of letters, then the blurred picture
+  [`${PRISM}\\live\\lake-video.svg`]: '<svg xmlns="http://www.w3.org/2000/svg"><desc>#516e6a</desc><style>@keyframes a{0%{opacity:0}}#v{animation:a 1s}</style>' +
+    '<rect width="9" height="9"/><g id="w"><path id="p" d="M0 0h9"/><g id="v"><g id="VIDEO"/><g id="c"/></g></g><g id="z"><g id="PREVIEW"/></g></svg>',
   'C:\\pics\\mine.svg': svg('MINE'),
   // Claude Desktop's own data folder, so Prism finds the slot the extension used to go in
   'C:\\a\\Claude\\config.json': '{}',
@@ -40,6 +42,7 @@ async function start($: Args[0], on: Args[1], gate: { wait?: () => Promise<void>
   const under = (p: string) => Object.keys(FILES).filter(f => f.startsWith(`${win(p)}\\`))
   const ran: string[] = []
   const timers: { ms: number; ring: () => void }[] = []
+  const toasts: string[] = []
   on('command.register', () => ({ value: { command: 'prism' } }))
   on('session.version', () => ({ value: { version: '2.1.354', base: '2.1.354' } }))
   on('clock.now', () => ({ value: Date.UTC(2026, 11, 22, 12) }))
@@ -68,7 +71,8 @@ async function start($: Args[0], on: Args[1], gate: { wait?: () => Promise<void>
     const ext = /"PRISM_FILE":"[^"]*\.(\w+)"/.exec(call)?.[1] ?? ''
     return { value: { exitCode: 0, stdout: HEAD[ext] ?? '', stderr: '' } } as never
   })
-  for (const n of ['ui.log', 'ui.status', 'ui.toast', 'ui.invalidate', 'clock.every']) on(n as 'ui.log', () => ({ value: undefined }))
+  on('ui.toast', (_, e) => { toasts.push(e.text); return { value: undefined } })
+  for (const n of ['ui.log', 'ui.status', 'ui.invalidate', 'clock.every']) on(n as 'ui.log', () => ({ value: undefined }))
   // a wait ends when the test says so; the work is done once this resolves
   on('clock.after', (_, e) => new Promise(done => timers.push({ ms: e.ms, ring: () => done({ value: undefined }) })) as never)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -84,7 +88,7 @@ async function start($: Args[0], on: Args[1], gate: { wait?: () => Promise<void>
     component: 'Backdrop', surface, requestId: 'backdrop',
     props: { scene: scenes.at(-1)!, plugin: 'prism-themes', glass: false },
   } as never))
-  return { run, drawn, stored, ran, tree, timers, scenes }
+  return { run, drawn, stored, ran, tree, timers, scenes, toasts }
 }
 
 test('/prism bg: your own SVG is drawn over a live wallpaper, and bg off brings the live one back', async ($, on) => {
@@ -170,21 +174,22 @@ test('live.page hd: the 1920 x 1140 page through its own shader, and the usual o
   expect(await drawn()).toBe('POND')
 })
 
-test('live.player: a video page is played where there is one, over its flat colour first; warp keeps the keyframe player', async ($, on) => {
+test('live.player: a video page is played where there is one, over its blurred picture first; warp keeps the keyframe player', async ($, on) => {
   const { run, drawn, tree, timers, scenes } = await start($, on)
   await run('use lake')
   expect(scenes.at(-1)).toBe('prism-live-lake-start')
   const first = await tree()
   expect(first.includes('live-video')).toBe(true)
-  expect(first.includes('#516e6a')).toBe(true)
+  expect(first.includes('PREVIEW')).toBe(true)
   expect(first.includes('VIDEO')).toBe(false)
+  expect(/animation|@keyframes/.test(first)).toBe(false)
   await tree() // drawn again: still one wait
   const waits = () => timers.filter(t => t.ms === 12000)
   expect(waits().length).toBe(1)
   const settle = async () => { waits().at(-1)!.ring(); for (let i = 0; i < 300_000 && scenes.at(-1)!.endsWith('-start'); i++) await Promise.resolve() }
   await settle()
   expect(scenes.at(-1)).toBe('prism-live-lake')
-  expect(await drawn()).toBe('VIDEO')
+  expect((await tree()).includes('VIDEO')).toBe(true)
   // a change of settings does not start it again
   await run('set panels.tint 0.2')
   expect(scenes.at(-1)).toBe('prism-live-lake')
@@ -200,4 +205,40 @@ test('live.player: a video page is played where there is one, over its flat colo
   waits().at(-1)!.ring()
   for (let i = 0; i < 1000; i++) await Promise.resolve()
   expect(await drawn()).toBe('LIVE')
+})
+
+test('a video page asks once whether the wallpaper moves: no switches to the warp player, yes ends the asking', async ($, on) => {
+  const { run, tree, timers, scenes, toasts, stored } = await start($, on)
+  const settle = async (done: () => boolean) => { for (let i = 0; i < 300_000 && !done(); i++) await Promise.resolve() }
+  const ring = async (ms: number, done: () => boolean) => { await settle(() => timers.some(t => t.ms === ms)); timers.filter(t => t.ms === ms).at(-1)!.ring(); await settle(done) }
+  const cell = { plugin: 'prism-themes', component: 'BesidePrompt', surface: 'desktop', props: BESIDE_PROMPT } as const
+  const labels = async () => {
+    const ui = await $.ui.mount(cell)
+    const out = (await ui.findAll({ type: 'Client' })).map(c => (c.props.props as { label: string }).label)
+    await ui.unmount()
+    return out
+  }
+  const play = async () => { await tree(); const was = timers.length; await ring(12000, () => !scenes.at(-1)!.endsWith('-start')); await settle(() => timers.slice(was).some(t => t.ms === 90000)) }
+  await run('use lake')
+  await play()
+  expect(await labels()).toEqual(['⏸ Pause wallpaper'])
+  timers.filter(t => t.ms === 90000).at(-1)!.ring()
+  for (let i = 0; i < 2000; i++) await Promise.resolve()
+  expect(await labels()).toEqual(['Yes', 'No'])
+  const ui = await $.ui.mount(cell)
+  await ui.pointer({ type: 'up', x: 0, y: 0, button: 'left', in: 'prism-video-no' })
+  await ui.unmount()
+  expect(toasts.at(-1)!.startsWith('Switched to the warp player')).toBe(true)
+  expect((await tree()).includes('live-key')).toBe(true)
+  expect(await labels()).toEqual(['⏸ Pause wallpaper'])
+  // the video again: it asks again, and a yes is kept
+  await run('set live.player video')
+  await play()
+  timers.filter(t => t.ms === 90000).at(-1)!.ring()
+  for (let i = 0; i < 2000; i++) await Promise.resolve()
+  const again = await $.ui.mount(cell)
+  await again.pointer({ type: 'up', x: 0, y: 0, button: 'left', in: 'prism-video-yes' })
+  await again.unmount()
+  expect(stored.get('videoSeen')).toBe(true)
+  expect(await labels()).toEqual(['⏸ Pause wallpaper'])
 })

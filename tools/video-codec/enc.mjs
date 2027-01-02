@@ -5,6 +5,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import * as C from './common.mjs'
 import { makeWords } from './stream.mjs'
 import { pageSvg } from './page.mjs'
+import { previewOfYuv } from './preview.mjs'
 const { W, H, CW, CH, FS, SW, QS, MW, BASE, EXT, CLS, PB, RB, KB, LG, BAS, ZZ, TPZ, clamp } = C
 const E = isMainThread ? process.env : workerData.env, P = isMainThread ? null : workerData
 const LAMK = +(E.LAM ?? 0.13), DZ = +(E.DZ ?? 0.38), CWT = +(E.CWT ?? 1)
@@ -303,6 +304,6 @@ if (!isMainThread) {
     writeFileSync(outBin, Buffer.from(words.flatMap(w => [w >> 16, w >> 8 & 255, w & 255])))
     let sum = [0, 0, 0]; for (let i = 0; i < W * 570; i++) sum[0] += r8[i]; for (let c = 0; c < 2; c++) for (let i = 0; i < CW * 285; i++) sum[c + 1] += r8[W * H + c * CW * CH + i]
     const [y, u, v] = [(sum[0] / (W * 570) - 16) * 1.16438, sum[1] / (CW * 285) - 128, sum[2] / (CW * 285) - 128], hex = v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')
-    writeFileSync(outBin.replace(/\.bin$/, '') + '-video.svg', pageSvg(words, `#${hex(y + 1.79274 * v)}${hex(y - 0.21325 * u - 0.53291 * v)}${hex(y + 2.1124 * u)}`))
+    writeFileSync(outBin.replace(/\.bin$/, '') + '-video.svg', pageSvg(words, `#${hex(y + 1.79274 * v)}${hex(y - 0.21325 * u - 0.53291 * v)}${hex(y + 2.1124 * u)}`, previewOfYuv(r8)))
   } else { console.log('   over the page or over a draw: nothing written; raise BASE, BASEV or TRIES'); process.exitCode = 1 }
 }

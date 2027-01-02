@@ -197,10 +197,13 @@ There are two players, chosen with `/prism set live.player`:
 | | `video` (default) | `warp` |
 | --- | --- | --- |
 | What moves | real video: everything in the clip, also things that appear or change colour | one picture, bent as the video moves; what the picture does not show cannot appear |
-| Starts | after one to two minutes of one plain colour, with a thin line at the bottom that fills; about a minute after switching sessions | a blurred preview at once, sharp after about 14 s |
+| Starts | with a blurred picture at once; the video after one to two minutes, or about a minute after switching sessions, while a thin line at the bottom fills | a blurred preview at once, sharp after about 14 s |
 | Needs | Windows with the Microsoft YaHei font, a fast graphics card, a window of 740 x 500 or more | the usual picture runs on any GPU that runs Desktop's shaders; the sharper `live.page hd` needs Windows and a fast one |
 
-A wallpaper made before 0.14.0 has no video page and keeps the warp player until it is converted again. How the codec
+The first time a video plays on a computer, Prism asks beside the prompt whether the wallpaper moves. **No** switches to
+the warp player. A wallpaper made before 0.14.0 has no video page and keeps the warp player until it is converted again;
+one made with 0.14.0 shows a plain colour in place of the blurred picture until `node tools/video-codec/preview.mjs
+<id>-video.svg` adds it. How the codec
 works and what was measured: [tools/video-codec/README.md](tools/video-codec/README.md).
 
 Secondary and muted text always keep a WCAG AA contrast (4.5:1) against the theme's background, whatever the palette.

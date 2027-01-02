@@ -197,7 +197,8 @@ let liveScene: { scene: string; source: string; id: string; native: boolean; gen
 /**
  * A video page (<id>-video.svg, tools/video-codec) starts in two steps. Desktop adds up the pauses while a page turns and
  * stops its shader for good at a total, and compiling the player alone makes most of them. So the player first runs over
- * a still Svg of the page's flat colour, for COMPILE_MS from its first drawing, and only then gets the page.
+ * a still Svg, the page's own blurred picture without its letters, for COMPILE_MS from its first drawing, and only then gets
+ * the page.
  */
 const COMPILE_MS = 12000
 /** the video (theme and redraw) whose player has had its time to compile */
@@ -214,9 +215,46 @@ function startVideo($: EngineInterface, scene: string, id: string) {
       if (liveScene?.scene !== scene) return
       videoReady = videoKey(id)
       void applyTheme($, id).catch(() => undefined)
+      void askVideo($).catch(() => undefined)
     }),
   }
 }
+/**
+ * A plugin cannot learn whether its shader runs, and on a slow graphics card the video never comes: the blurred picture
+ * stays. So once on each computer, ASK_MS after the page is up, the room beside the prompt asks whether it moves; a no
+ * switches to the warp player.
+ */
+const ASK_MS = 90000
+let asking = false
+let askTimer: unknown
+async function askVideo($: EngineInterface) {
+  stopTimer(askTimer)
+  askTimer = undefined
+  if (asking || (await $.store.get('videoSeen').catch(() => false)) === true) return
+  askTimer = $.clock.after(ASK_MS, () => {
+    askTimer = undefined
+    // not while it is held still, or while Desktop's rest after a restart holds every shader back
+    if (liveScene?.video !== 'page' || motionOff || remountTimer !== undefined) return
+    asking = true
+    $.ui.invalidate('ui.render')
+  })
+}
+async function answerVideo($: EngineInterface, moves: boolean): Promise<string> {
+  asking = false
+  $.ui.invalidate('ui.render')
+  if (moves) {
+    await $.store.set('videoSeen', true)
+    return 'Good. Prism will not ask again on this computer.'
+  }
+  await changeSetting($, 'live.player', 'warp')
+  return 'Switched to the warp player, which runs on more computers. /prism set live.player video tries the video again.'
+}
+/** The question beside the prompt, as long as there is room for it. */
+const askText = (columns: number) => (!asking || liveScene?.video !== 'page' ? undefined : columns >= 24 ? 'Wallpaper moving?' : columns >= 14 ? 'Moving?' : undefined)
+/** What a video page shows with its letters left out and nothing moving: its blurred picture, or its flat colour in a page made before 0.15.0. */
+const stillOf = (source: string, c: PageColour) => source.includes('<g id="z">')
+  ? source.replace(/<g id="v">[\s\S]*(?=<g id="z">)/, '</g>').replace(/@keyframes/g, '@k').replace(/animation/g, 'x')
+  : flatSvg(c)
 /** A still Svg of one colour: what shows where a page would be seen as dots or letters. */
 const flatSvg = (c: PageColour) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 9" preserveAspectRatio="none"><rect width="16" height="9" fill="#${(['red', 'green', 'blue'] as const).map(k => Math.round(c[k] * 255).toString(16).padStart(2, '0')).join('')}"/></svg>`
 /** /prism native on|off: play the live wallpaper from <id>-native.svg, an Svg that moves by itself (no shader). */
@@ -629,6 +667,7 @@ async function applyTheme($: EngineInterface, id: string) {
   liveScene = nextLive
   // another look in between: the next start of a video gets its time to compile again
   if (!liveScene?.video || videoReady !== videoKey(liveScene.id)) videoReady = undefined
+  if (!liveScene?.video) asking = false
   if (scene || colors || style) {
     const res = await guard($, 'backdrop', () => setOfficialLook($, { colors, scene, glass, scheme: schemeFor(t), style }), 'note')
     if (liveScene) startNote($, `backdrop ${scene}: ${!res ? 'failed' : res.isDrawn ? 'drawn' : `not drawn (${res.reason ?? '?'})`}`)
@@ -1070,6 +1109,7 @@ export const register: Register = on => {
 
   on('session.end', async ($, e, next) => {
     stopTimer(ruleTimer)
+    stopTimer(askTimer)
     // the beat stays: a quit ends the session too, and the page's shader rest (remountAfterRest) follows a quit
     stopTimer(beatTimer)
     await removeEvent($, discovery).catch(() => undefined)
@@ -1148,13 +1188,13 @@ export const register: Register = on => {
       if (liveScene.native) return <Svg source={liveSource(liveScene.source)} alt={alt} />
       if (liveScene.page) {
         const c = liveScene.page
-        // with no shader the page would show as dots: its flat colour instead
-        if (!('Shader' in els)) return <Svg source={flatSvg(c)} alt="Your background" />
+        // with no shader the page would show as dots: its flat colour instead, or a video's blurred picture
+        if (!('Shader' in els)) return <Svg source={liveScene.video ? stillOf(liveScene.source, c) : flatSvg(c)} alt="Your background" />
         const { Shader } = els
         if (liveScene.video) {
           const starting = liveScene.video === 'start'
           if (starting) startVideo($, scene, liveScene.id)
-          return <Shader module="./live-video.ts" values={{ debug: liveDebug ? 1 : 0, hold: motionOff ? 1 : 0, ...c }}><Svg source={liveSource(starting ? flatSvg(c) : liveScene.source)} alt={alt} /></Shader>
+          return <Shader module="./live-video.ts" values={{ debug: liveDebug ? 1 : 0, hold: motionOff ? 1 : 0, ...c }}><Svg source={liveSource(starting ? stillOf(liveScene.source, c) : liveScene.source)} alt={alt} /></Shader>
         }
         if (liveScene.hd) return <Shader module="./live-hd.ts" values={{ debug: liveDebug ? 1 : 0, hold: motionOff ? 1 : 0, ...c }}><Svg source={liveSource(liveScene.source)} alt={alt} /></Shader>
         return <Shader module="./live-page.ts" values={{ debug: liveDebug ? 1 : 0, hold: motionOff ? 1 : 0, ...c }}><Svg source={liveSource(liveScene.source)} alt={alt} /></Shader>
@@ -1187,12 +1227,29 @@ export const register: Register = on => {
     const els = $.ui.resolve(e)
     if (!('Client' in els)) return next(e)
     const { Client } = els
+    const ask = askText(e.props.maxColumns)
+    if (ask) {
+      const { Box, Text } = els
+      return (
+        <Box flexDirection="row" gap={1}>
+          <Text dimColor>{ask}</Text>
+          <Client key="prism-video-yes" module="./video-chip.tsx" props={{ label: 'Yes', moves: true }} width={3} height={1} />
+          <Client key="prism-video-no" module="./video-chip.tsx" props={{ label: 'No', moves: false }} width={2} height={1} />
+        </Box>
+      )
+    }
     const props = motionChip(e.props.maxColumns)
     if (!props) return next(e)
     return <Client key="prism-motion" module="./motion-chip.tsx" props={props} width={props.label.length} height={1} />
   })
 
   on('ui.message', async ($, e, next) => {
+    if (e.element === 'prism-video-yes' || e.element === 'prism-video-no') {
+      const moves = (e.data as { moves?: unknown } | null)?.moves
+      if (typeof moves !== 'boolean') return next(e)
+      $.ui.toast(await answerVideo($, moves))
+      return {}
+    }
     if (e.element !== 'prism-motion') return next(e)
     const want = (e.data as { motion?: unknown } | null)?.motion
     if (want !== 'on' && want !== 'off') return next(e)
